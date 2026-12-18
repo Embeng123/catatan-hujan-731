@@ -283,7 +283,7 @@ int main(int argc, char **argv) {
       if (now - s->last_seen > 180000) {
         for (int j = 0; j < MAX_STREAMS; j++) if (s->streams[j].fd >= 0) close(s->streams[j].fd);
         for (int j = 0; j < MAX_UDP_FLOWS; j++) if (s->udpflows[j].fd >= 0) close(s->udpflows[j].fd);
-        ikcp_release(s->kcp); s->used = 0;
+        ikcp_release(s->kcp); fprintf(stderr, "[sesi] kedaluwarsa cid=%u hs=%d now=%llu last=%llu", s->client_id, s->handshake, (unsigned long long)now, (unsigned long long)s->last_seen); fputc(10, stderr); s->used = 0;
       }
     }
   }
