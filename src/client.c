@@ -190,7 +190,7 @@ static void send_dns(client *c, const uint8_t *wire, size_t wlen, uint64_t now) 
   if (n > 0 && sendto(c->dns_fd, pkt, n, 0, (struct sockaddr *)&c->resolver, sizeof c->resolver) > 0) { c->inflight++; c->last_send = now; }
 }
 static void pacer(client *c, uint64_t now) {
-  if (((c->upq_tail - c->upq_head + 256) % 256) < 96) ikcp_update(c->kcp, (IUINT32)now);
+  ikcp_update(c->kcp, (IUINT32)now);
   while (c->upq_head != c->upq_tail && c->inflight < MAX_INFLIGHT && pacer_take(c, now)) {
     send_dns(c, c->upq[c->upq_head], c->upq_len[c->upq_head], now);
     c->upq_head = (c->upq_head + 1) % 256;
@@ -274,7 +274,7 @@ int vay_client_start(const char *domain, const char *resolver, const char *psk_h
   if (bind(c->udp_fd, (struct sockaddr *)&ua, sizeof ua) < 0) { perror("udp relay bind"); return 1; }
   set_nonblock(c->udp_fd);
   c->kcp = ikcp_create(c->client_id, c); ikcp_setoutput(c->kcp, kcp_output);
-  ikcp_setmtu(c->kcp, VAY_KCP_MTU); ikcp_nodelay(c->kcp, 1, 10, 2, 1); ikcp_wndsize(c->kcp, 128, 128);
+  ikcp_setmtu(c->kcp, VAY_KCP_MTU); ikcp_nodelay(c->kcp, 1, 10, 2, 1); ikcp_wndsize(c->kcp, 64, 64);
   c->kcp->rx_minrto = 200;
   uint8_t hello[VAY_HELLO_LEN]; hello[0] = 'V'; hello[1] = '1'; memcpy(hello + 2, c->salt_c, 8); hello[10] = c->client_id >> 8; hello[11] = c->client_id;
   ikcp_send(c->kcp, (const char *)hello, sizeof hello);
