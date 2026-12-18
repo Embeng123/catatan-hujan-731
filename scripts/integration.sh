@@ -63,3 +63,61 @@ assert got==big, (len(got),got[:32].hex())
 print('UDP FRAGMENTASI LULUS 500 byte')
 PYEOF
 echo "INTEGRASI LULUS TLS + TCP 200000 + STUN + UDP fragmentasi"
+
+echo "Uji restart client native dalam satu proses (regresi #79)..."
+kill $CLIENT_PID 2>/dev/null || true
+sleep 2
+cat >"$TMP/restart_test.c" <<'CEOF'
+#include <pthread.h>
+#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
+#include <arpa/inet.h>
+#include <sys/socket.h>
+int vay_client_run(const char *, const char *, const char *, int);
+void vay_client_stop(void);
+static const char *psk;
+static void *run_client(void *arg) { long *rc = arg; *rc = vay_client_run("d.example.com", "127.0.0.1:15353", psk, 11080); return NULL; }
+static int socks_http(void) {
+  int fd = socket(AF_INET, SOCK_STREAM, 0);
+  struct sockaddr_in a; memset(&a, 0, sizeof a);
+  a.sin_family = AF_INET; a.sin_port = htons(11080);
+  inet_pton(AF_INET, "127.0.0.1", &a.sin_addr);
+  struct timeval tv; tv.tv_sec = 3; tv.tv_usec = 0;
+  setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
+  setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv);
+  if (connect(fd, (struct sockaddr *)&a, sizeof a) < 0) { close(fd); return -1; }
+  unsigned char hello[] = {5, 1, 0};
+  if (send(fd, hello, 3, 0) != 3) { close(fd); return -1; }
+  unsigned char resp[2];
+  if (recv(fd, resp, 2, MSG_WAITALL) != 2 || resp[0] != 5 || resp[1] != 0) { close(fd); return -1; }
+  unsigned char req[] = {5, 1, 0, 1, 127, 0, 0, 1, 0x46, 0x50};
+  if (send(fd, req, 10, 0) != 10) { close(fd); return -1; }
+  unsigned char rep[10];
+  if (recv(fd, rep, 10, MSG_WAITALL) != 10 || rep[1] != 0) { close(fd); return -1; }
+  char get[] = {'G','E','T',' ','/',' ','H','T','T','P','/','1','.','0',13,10,13,10,0};
+  if (send(fd, get, strlen(get), 0) < 0) { close(fd); return -1; }
+  char buf[4096]; int n = recv(fd, buf, sizeof buf - 1, 0); close(fd);
+  if (n <= 0) return -1;
+  buf[n] = 0;
+  return strstr(buf, "200") ? 0 : -1;
+}
+int main(int argc, char **argv) {
+  if (argc < 2) return 2;
+  psk = argv[1];
+  for (int i = 1; i <= 3; i++) {
+    long rc = -99; pthread_t th;
+    if (pthread_create(&th, NULL, run_client, &rc)) return 2;
+    int ok = -1;
+    for (int t = 0; t < 30 && ok < 0; t++) { ok = socks_http(); if (ok < 0) sleep(1); }
+    if (ok < 0) { printf("RESTART %d SOCKS TIDAK HIDUP\n", i); vay_client_stop(); pthread_join(th, NULL); return 1; }
+    printf("RESTART %d SOCKS LULUS\n", i); fflush(stdout);
+    vay_client_stop(); pthread_join(th, NULL);
+    if (rc != 0) { printf("RESTART %d rc=%ld\n", i, rc); return 1; }
+  }
+  return 0;
+}
+CEOF
+cc -g -fsanitize=address,undefined -std=gnu11 -DVAY_NO_MAIN -Ithird_party/kcp -o "$TMP/restart-test" "$TMP/restart_test.c" src/client.c src/vaydns.c third_party/kcp/ikcp.c -pthread
+"$TMP/restart-test" "$PSK"
+echo "RESTART CLIENT NATIVE LULUS 3x SATU PROSES"
