@@ -112,7 +112,7 @@ static void drain_kcp(session *s) {
     if (rlen < 16 || rlen > VAY_FRAME_HDR + VAY_FRAME_DATA_MAX + 16) { off = s->kcp_in_len; break; }
     if (s->kcp_in_len - off < 2 + rlen) break;
     uint8_t plain[VAY_FRAME_HDR + VAY_FRAME_DATA_MAX];
-    int plen = vay_record_open(s->rx_key, 0, s->client_id, s->rx_counter, s->kcp_in + off, 2 + rlen, plain, sizeof plain);
+    int plen = vay_record_open(s->rx_key, 0, s->client_id, s->rx_counter, s->kcp_in + off + 2, rlen, plain, sizeof plain);
     if (plen < 0) { fprintf(stderr, "[vaydns] record tolak client_id=%u\n", s->client_id); off = s->kcp_in_len; break; }
     s->rx_counter++; handle_frame(s, plain, plen); off += 2 + rlen;
   }
