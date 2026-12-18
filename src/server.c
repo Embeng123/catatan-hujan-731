@@ -19,7 +19,7 @@ static volatile sig_atomic_t stop_flag=0;
 typedef struct session session;
 typedef struct{int fd;uint32_t id;int connecting;uint8_t out[65536];size_t out_len,out_off;} stream;
 struct session{
-  int used,handshake;uint16_t client_id;uint32_t tx_counter,rx_counter;
+  int used,handshake;uint16_t client_id;uint64_t tx_counter,rx_counter;
   uint8_t salt_c[8],salt_s[8],tx_key[32],rx_key[32];ikcpcb*kcp;
   uint64_t last_seen;stream streams[MAX_STREAMS];
   uint8_t kcp_in[65536];size_t kcp_in_len;
@@ -33,9 +33,9 @@ static void send_frame(session*s,uint32_t id,int type,const uint8_t*data,size_t 
   if(!s->handshake)return;
   uint8_t f[VAY_FRAME_HDR+VAY_FRAME_DATA_MAX];if(len>VAY_FRAME_DATA_MAX)len=VAY_FRAME_DATA_MAX;
   f[0]=id>>24;f[1]=id>>16;f[2]=id>>8;f[3]=id;f[4]=type;f[5]=len>>8;f[6]=len;if(len)memcpy(f+7,data,len);
-  uint8_t rec[2+6+VAY_FRAME_HDR+VAY_FRAME_DATA_MAX+16];
-  int n=vay_seal(s->tx_key,1,s->client_id,s->tx_counter++,f,7+len,rec+2,sizeof rec-2);if(n<0)return;
-  rec[0]=n>>8;rec[1]=n;ikcp_send(s->kcp,(const char*)rec,n+2);
+  uint8_t rec[2+VAY_FRAME_HDR+VAY_FRAME_DATA_MAX+16];
+  int n=vay_record_seal(s->tx_key,1,s->client_id,s->tx_counter++,f,7+len,rec,sizeof rec);if(n<0)return;
+  ikcp_send(s->kcp,(const char*)rec,n);
 }
 static stream*find_stream(session*s,uint32_t id){for(int i=0;i<MAX_STREAMS;i++)if(s->streams[i].fd>=0&&s->streams[i].id==id)return &s->streams[i];return NULL;}
 static void close_stream(session*s,stream*st,int notify){if(st->fd<0)return;if(notify)send_frame(s,st->id,VAY_F_CLOSE,NULL,0);close(st->fd);st->fd=-1;st->out_len=st->out_off=0;st->connecting=0;}
@@ -60,10 +60,10 @@ static void drain_kcp(session*s){
         ikcp_send(s->kcp,(const char*)hello,sizeof hello);
         fprintf(stderr,"[vaydns] handshake salt sesi selesai client_id=%u\n",s->client_id);continue;}
       if(s->kcp_in_len-off<2)break;size_t rlen=((size_t)s->kcp_in[off]<<8)|s->kcp_in[off+1];
-      if(rlen<6+7+16||rlen>6+VAY_FRAME_HDR+VAY_FRAME_DATA_MAX+16){fprintf(stderr,"[vaydns] record len tidak valid %zu\n",rlen);off=s->kcp_in_len;break;}
+      if(rlen<7+16||rlen>VAY_FRAME_HDR+VAY_FRAME_DATA_MAX+16){fprintf(stderr,"[vaydns] record len tidak valid %zu\n",rlen);off=s->kcp_in_len;break;}
       if(s->kcp_in_len-off<2+rlen)break;
-      uint16_t cid=0;uint32_t ctr=0;uint8_t plain[VAY_FRAME_HDR+VAY_FRAME_DATA_MAX];
-      int pl=vay_open(s->rx_key,0,s->kcp_in+off+2,rlen,&cid,&ctr,plain,sizeof plain);
+      uint8_t plain[VAY_FRAME_HDR+VAY_FRAME_DATA_MAX];
+      int pl=vay_record_open(s->rx_key,0,s->client_id,s->rx_counter,s->kcp_in+off+2,rlen,plain,sizeof plain);
       if(pl<0||cid!=s->client_id||ctr!=s->rx_counter){fprintf(stderr,"[vaydns] record AEAD ditolak cid=%u ctr=%u harap=%u\n",s->client_id,ctr,s->rx_counter);off+=2+rlen;continue;}
       s->rx_counter++;handle_frame(s,plain,pl);off+=2+rlen;
     }
