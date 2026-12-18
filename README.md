@@ -12,7 +12,7 @@ Client dan server C gaya VayDNS. Repo lama `Embeng123/kucing-oren-123` adalah ba
 - ClientID **2 byte** bawaan VayDNS, sekaligus conv KCP.
 - Base32 lowercase, tanpa padding `=`, label QNAME **<=63**, server menggabung semua label sebelum domain tunnel lalu decode.
 - Query ID unik berurutan dari nilai awal acak.
-- **Shared pacer** client: semua query KCP+UDP+poll dibatasi **500 PPS**, burst 64, maksimum 32 query terbang.
+- **Shared pacer** client: semua query KCP+UDP+poll dibatasi **2000 PPS**, burst 128, maksimum 32 query terbang.
 
 ## Wire format v3
 
@@ -33,7 +33,7 @@ Wire maksimum 82 byte, Base32 maksimum 132 char, label `63+63+6`. Upstream QNAME
 4. Frame plaintext: `stream_id u32be | type u8 | len u16be | payload`, type OPEN/DATA/CLOSE/OPEN_OK/OPEN_FAIL, payload data maksimum 2048.
 5. Partial read stream KCP ditangani buffer: handshake dan record hanya diproses sesudah byte lengkap terkumpul.
 
-KCP tuning: MTU 79, nodelay, interval 10 ms, resend 2, congestion control mati, window 128/128, min RTO 200 ms. Poll aktif 5 ms, idle 500 ms, tetap kena shared pacer 500 PPS.
+KCP tuning: MTU 79, nodelay, interval 10 ms, resend 2, congestion control mati, window 128/128, min RTO 200 ms. Poll aktif 5 ms, idle 500 ms, tetap kena shared pacer 2000 PPS.
 
 ### UDP murni
 
