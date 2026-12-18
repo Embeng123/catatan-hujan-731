@@ -142,8 +142,8 @@ public class MainActivity extends Activity {
       try {
         Proxy proxy = new Proxy(Proxy.Type.SOCKS, new InetSocketAddress("127.0.0.1", 1080));
         raw = new Socket(proxy);
-        raw.connect(InetSocketAddress.createUnresolved("example.com", 443), 15000);
-        raw.setSoTimeout(20000);
+        raw.connect(InetSocketAddress.createUnresolved("example.com", 443), 30000); // server boleh coba alamat berikut s.d. 10 dtk; DNS lambat jangan potong di 15 dtk
+        raw.setSoTimeout(30000);
         SSLSocketFactory f = (SSLSocketFactory) SSLSocketFactory.getDefault();
         ssl = (SSLSocket) f.createSocket(raw, "example.com", 443, true);
         SSLParameters params = ssl.getSSLParameters();
