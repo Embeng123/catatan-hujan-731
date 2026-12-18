@@ -2,28 +2,47 @@
 #define VAYDNS_H
 #include <stddef.h>
 #include <stdint.h>
-/* Wire v3: AEAD ChaCha20-Poly1305 DI ATAS stream KCP.
- * Datagram DNS: client_id u16be | segmen KCP plaintext MTU80.
- * Poll kosong client_id saja. Wire maks 82, Base32 maks 132 char
+/* Wire v3: client_id u16be | flag tipe u8 | payload. Tipe 0=KCP (TCP),
+ * 1=UDP murni. Poll kosong client_id|0. Wire maks 82, Base32 maks 132
  * lowercase tanpa padding =, label <=63 (63+63+6), server gabung label.
- * Downstream satu NAPTR regexp, TTL 0. Query ID unik berurutan.
- * Handshake dalam stream KCP: 'V''1' salt[8] client_id u16be dua sisi.
- * Subkunci HKDF-SHA256: salt=salt_c||salt_s, IKM=PSK,
- * info c2s/s2c terpisah. Counter record 64-bit implisit mulai 0,
- * naik 1 per record, nonce dir|counter64|client_id|'V'.
- * Record stream: len u16be | ciphertext(frame) | tag16.
- * len = panjang ciphertext+tag. Partial read ditangani buffer stream.
- * Frame: stream_id u32be | type u8 | len u16be | payload.
+ * Satu QTYPE NAPTR, downstream satu regexp, TTL 0, query ID unik.
+ * TCP: segmen KCP MTU79 plaintext di datagram; AEAD ChaCha20-Poly1305
+ * DI ATAS stream KCP, subkunci HKDF c2s/s2c, salt client+server,
+ * counter record 64-bit, frame len2|ciphertext|tag16, partial read.
+ * UDP murni: subkunci HKDF udp-c2s/udp-s2c terpisah, counter 4 byte
+ * eksplisit per datagram: client_id|counter32|ciphertext|tag16.
+ * Plain UDP: flow_id u16be | frag_id u16be | frag_idx u8 | frag_cnt u8 |
+ * ip4 | port u16be | payload maks 45. Fragmentasi ringan maks 32 frag.
+ * Shared pacer client membatasi semua query (KCP+UDP+poll) per detik.
  */
 #define VAY_QTYPE_NAPTR 35
-#define VAY_KCP_MTU 80
+#define VAY_KCP_MTU 79
 #define VAY_WIRE_MAX 82
 #define VAY_B32_MAX 132
 #define VAY_FRAME_HDR 7
 #define VAY_FRAME_DATA_MAX 2048
 #define VAY_SALT_LEN 8
 #define VAY_HELLO_LEN 12
-enum { VAY_F_OPEN=1, VAY_F_DATA=2, VAY_F_CLOSE=3, VAY_F_OPEN_OK=4, VAY_F_OPEN_FAIL=5, VAY_F_UDP=6 }; typedef struct { uint32_t hi; uint64_t bits; int init; } vay_replay; int vay_replay_check(vay_replay *r, uint32_t counter);
+#define VAY_WIRE_KCP 0
+#define VAY_WIRE_UDP 1
+#define VAY_UDP_HDR 12
+#define VAY_UDP_FRAG_DATA 45
+#define VAY_UDP_FRAG_MAX 32
+#define VAY_UDP_DATA_MAX (VAY_UDP_FRAG_DATA * VAY_UDP_FRAG_MAX)
+#define VAY_PACER_PPS 500
+#define VAY_PACER_BURST 64
+enum { VAY_F_OPEN=1, VAY_F_DATA=2, VAY_F_CLOSE=3, VAY_F_OPEN_OK=4, VAY_F_OPEN_FAIL=5, VAY_F_UDP=6 };
+typedef struct { uint32_t hi; uint64_t bits; int init; } vay_replay;
+int vay_replay_check(vay_replay *r, uint32_t counter);
+typedef struct {
+  int used; uint16_t flow, frag_id; uint8_t cnt; uint32_t got;
+  uint8_t ip[4]; uint16_t port; uint16_t frag_len[VAY_UDP_FRAG_MAX];
+  uint8_t buf[VAY_UDP_DATA_MAX]; uint64_t expires_ms;
+} vay_frag;
+/* Kembalikan panjang datagram utuh, 0 belum lengkap, -1 tidak valid. */
+int vay_frag_feed(vay_frag *slots, int nslots, const uint8_t *plain, size_t plen,
+                  uint64_t now_ms, uint16_t *flow_out, uint8_t ip_out[4],
+                  uint16_t *port_out, uint8_t *out, size_t cap);
 int vay_b32_encode(const uint8_t *in, size_t len, char *out, size_t cap);
 int vay_b32_decode(const char *in, size_t len, uint8_t *out, size_t cap);
 int vay_hex32(const char *hex, uint8_t out[32]);
@@ -31,12 +50,20 @@ uint64_t vay_now_ms(void);
 void vay_random(void *buf, size_t len);
 void vay_derive_session_key(const uint8_t psk[32], const uint8_t salt_c[8],
                             const uint8_t salt_s[8], int dir, uint8_t out[32]);
+void vay_derive_udp_key(const uint8_t psk[32], const uint8_t salt_c[8],
+                        const uint8_t salt_s[8], int dir, uint8_t out[32]);
 int vay_record_seal(const uint8_t key[32], int dir, uint16_t client_id,
                     uint64_t counter, const uint8_t *plain, size_t plen,
                     uint8_t *out, size_t cap);
 int vay_record_open(const uint8_t key[32], int dir, uint16_t client_id,
                     uint64_t counter, const uint8_t *record, size_t rlen,
                     uint8_t *plain, size_t cap);
+/* Datagram UDP: client_id u16be | counter u32be | ciphertext | tag16. */
+int vay_seal(const uint8_t key[32], int dir, uint16_t client_id, uint32_t counter,
+             const uint8_t *plain, size_t plen, uint8_t *out, size_t cap);
+int vay_open(const uint8_t key[32], int dir, uint16_t client_id,
+             const uint8_t *in, size_t len, uint32_t *counter_out,
+             uint8_t *plain, size_t cap);
 int vay_dns_query(uint16_t id, const char *qname, uint8_t *out, size_t cap);
 int vay_dns_parse_question(const uint8_t *pkt, size_t len, char *qname, size_t cap,
                            uint16_t *qtype, size_t *qend);
