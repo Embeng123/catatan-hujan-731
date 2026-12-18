@@ -1,0 +1,17 @@
+plugins { id 'com.android.application' version '8.5.2' }
+android {
+  namespace 'id.embeng.vaydns'
+  compileSdk 34
+  defaultConfig {
+    applicationId 'id.embeng.vaydns'
+    minSdk 26
+    targetSdk 34
+    versionCode 1
+    versionName '1.0-vaydns'
+    ndk { abiFilters 'arm64-v8a', 'armeabi-v7a', 'x86_64' }
+    externalNativeBuild { cmake { arguments '-DANDROID_STL=none' } }
+  }
+  externalNativeBuild { cmake { path 'src/main/cpp/CMakeLists.txt' } }
+  compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
+  buildTypes { debug { minifyEnabled false } }
+}
