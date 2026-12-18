@@ -5,33 +5,50 @@ Client dan server C gaya VayDNS. Repo lama `Embeng123/kucing-oren-123` adalah ba
 ## Keputusan desain
 
 - Satu QTYPE saja: **NAPTR (35)**. Tanpa TXT, tanpa NULL. Respons NAPTR **TTL 0**.
-- ARQ memakai **KCP matang `ikcp.c`/`ikcp.h`** dari skywind3000/kcp cabang `v1`, diambil `scripts/fetch-kcp.sh`.
-- Enkripsi **PSK ChaCha20-Poly1305 di atas stream KCP**, bukan per-datagram di bawah KCP, bukan Noise pubkey. PSK 32 byte ditulis 64 hex.
+- ARQ TCP memakai **KCP matang `ikcp.c`/`ikcp.h`** dari skywind3000/kcp cabang `v1`, diambil `scripts/fetch-kcp.sh`.
+- Enkripsi **PSK ChaCha20-Poly1305**, bukan Noise pubkey. PSK 32 byte ditulis 64 hex.
+- TCP: AEAD **di atas stream KCP**, bukan per-datagram di bawah KCP.
+- UDP aplikasi: **UDP murni** datagram langsung, bukan digabung stream TCP. DNS port 53 di Android memakai fallback relay DNS-over-TCP lewat KCP.
 - ClientID **2 byte** bawaan VayDNS, sekaligus conv KCP.
 - Base32 lowercase, tanpa padding `=`, label QNAME **<=63**, server menggabung semua label sebelum domain tunnel lalu decode.
 - Query ID unik berurutan dari nilai awal acak.
+- **Shared pacer** client: semua query KCP+UDP+poll dibatasi **500 PPS**, burst 64, maksimum 32 query terbang.
 
 ## Wire format v3
 
-Datagram DNS hanya membawa segmen KCP plaintext:
-
 ```
-client_id u16be | segmen KCP (MTU 80)
+client_id u16be | flag tipe u8 | payload
+tipe 0 = KCP (TCP), segmen MTU 79 plaintext
+tipe 1 = UDP murni terautentikasi
+poll kosong = client_id | 0
 ```
 
-Poll kosong = client_id saja. Wire maksimum 82 byte, Base32 maksimum 132 char, label `63+63+6`. Upstream QNAME label Base32 + domain, QTYPE NAPTR. Downstream satu record NAPTR regexp `!^.*$!<base32>!`, TTL 0.
+Wire maksimum 82 byte, Base32 maksimum 132 char, label `63+63+6`. Upstream QNAME label Base32 + domain, QTYPE NAPTR. Downstream satu record NAPTR regexp `!^.*$!<base32>!`, TTL 0. Downstream diambil lewat polling: setiap query client boleh dibalas satu segmen KCP atau satu fragmen UDP dari antrean server.
 
-Di dalam stream andal KCP:
+### TCP di dalam stream KCP
 
 1. Handshake salt sesi: client kirim `'V' '1' salt_c[8] client_id`, server balas `'V' '1' salt_s[8] client_id`. Salt acak unik tiap sesi.
-2. Subkunci **HKDF-SHA256**: salt `salt_c||salt_s`, IKM PSK, info terpisah `c2s` dan `s2c`.
+2. Subkunci **HKDF-SHA256**: salt `salt_c||salt_s`, IKM PSK, info terpisah `embeng-vaydns-v3 c2s` dan `embeng-vaydns-v3 s2c`.
 3. Record AEAD: `len u16be | ciphertext(frame) | tag16`, len adalah panjang ciphertext+tag. Counter **64-bit implisit** mulai 0 naik 1 per record per arah, nonce dari arah, counter64, ClientID. Salt sesi unik + subkunci arah + counter membuat nonce tidak dipakai ulang.
-4. Frame plaintext: `stream_id u32be | type u8 | len u16be | payload`, type OPEN/DATA/CLOSE/OPEN_OK/OPEN_FAIL, payload data maksimum 1024.
+4. Frame plaintext: `stream_id u32be | type u8 | len u16be | payload`, type OPEN/DATA/CLOSE/OPEN_OK/OPEN_FAIL, payload data maksimum 2048.
 5. Partial read stream KCP ditangani buffer: handshake dan record hanya diproses sesudah byte lengkap terkumpul.
 
-KCP tuning: MTU 80, nodelay, interval 20 ms, resend 2, congestion control mati, window 128/128, min RTO 200 ms. Pacer client maksimum 16 query terbang, poll 40 ms aktif, 500 ms idle.
+KCP tuning: MTU 79, nodelay, interval 10 ms, resend 2, congestion control mati, window 128/128, min RTO 200 ms. Poll aktif 5 ms, idle 500 ms, tetap kena shared pacer 500 PPS.
 
-Catatan keamanan: segmen KCP di datagram tidak terautentikasi, jadi pihak yang tahu domain dan ClientID dapat mencoba mengganggu state KCP, tetapi tidak dapat membuat frame valid tanpa PSK karena record AEAD di atas stream. ClientID acak 2 byte bukan rahasia.
+### UDP murni
+
+Subkunci HKDF terpisah info `embeng-vaydns-v3 udp-c2s` dan `embeng-vaydns-v3 udp-s2c`, salt sesi yang sama. Per datagram:
+
+```
+client_id u16be | tipe 1 | client_id u16be | counter u32be | ciphertext | tag16
+plain: flow_id u16be | frag_id u16be | frag_idx u8 | frag_cnt u8 | ip4 | port u16be | payload <=45
+```
+
+Counter UDP **4 byte eksplisit** per arah, jendela replay 64 di penerima. Fragmentasi ringan maksimum 32 fragmen, datagram maksimum 1440 byte, reassembly kedaluwarsa 5 detik, fragmen boleh datang acak urutan. `flow_id` 2 byte memetakan flow aplikasi ke socket UDP server per tujuan. Antrean wire bersama KCP dan UDP; KCP berhenti mengantre di atas 192 agar ruang UDP tersisa, segmen KCP yang tertahan dikirim ulang ARQ.
+
+Relay lokal client di `127.0.0.1:1081` (port SOCKS+1): header `src_ip4 | src_port | dst_ip4 | dst_port` + payload UDP aplikasi; balasan header dibalik. Android `VayVpnService` meneruskan UDP selain DNS ke relay ini dan menulis balasan ke TUN. UDP sebelum handshake selesai dibuang, aplikasi mengirim ulang; DNS tetap jalan lewat fallback relay.
+
+Catatan keamanan: segmen KCP di datagram tidak terautentikasi, jadi pihak yang tahu domain dan ClientID dapat mencoba mengganggu state KCP, tetapi tidak dapat membuat frame valid tanpa PSK karena record AEAD di atas stream. Datagram UDP murni terautentikasi AEAD dan anti-replay. ClientID acak 2 byte bukan rahasia.
 
 ## Server port C
 
@@ -40,9 +57,10 @@ Catatan keamanan: segmen KCP di datagram tidak terautentikasi, jadi pihak yang t
 ```
 
 - Default contoh port **5353** agar tidak perlu root.
-- DNS publik harus sampai ke port **53** VPS: jalankan `--port 53` sebagai root atau beri `CAP_NET_BIND_SERVICE`, atau redirect UDP 53 ke 5353 di firewall VPS.
-- Delegasikan domain tunnel dengan NS ke hostname VPS, misalnya `d.example.com NS ns.example.com` dan `ns.example.com A <IP VPS>`.
-- Server hanya menjawab QTYPE NAPTR domain tunnel, menggabung label, demux ClientID, `ikcp_input`, handshake salt, buka record AEAD, lalu TCP keluar per stream.
+- DNS publik harus sampai ke port **53** VPS: jalankan `--port 53` sebagai root atau beri `CAP_NET_BIND_SERVICE`, atau redirect UDP 53 ke 5353.
+- Delegasikan domain tunnel dengan NS ke hostname VPS, misalnya `d.example.com NS ns.example.com` dan `ns.example.com A <ip-vps>`.
+- Server hanya menjawab QTYPE NAPTR domain tunnel, menggabung label, demux ClientID dan flag tipe, `ikcp_input` untuk TCP, socket UDP per flow untuk UDP murni, handshake salt, record AEAD, frame OPEN/DATA/CLOSE ke TCP keluar, antrean downstream per sesi dibalas ke query berikutnya.
+- Sesi kedaluwarsa 180 detik tanpa query, flow UDP 120 detik. Restart server saat client jalan perlu restart client.
 - Tidak ada deploy otomatis dari repo ini.
 
 ## Client dan Android
@@ -51,7 +69,7 @@ Catatan keamanan: segmen KCP di datagram tidak terautentikasi, jadi pihak yang t
 ./embengdns-vaydns-client --domain d.example.com --resolver 8.8.8.8:53 --psk <64hex> --socks 1080
 ```
 
-SOCKS5 di `127.0.0.1:1080`. Android menjalankan client native dulu, lalu **verifikasi TLS ClientHello penuh** lewat tunnel ke `example.com:443`: handshake, sertifikat peer, hostname, HTTP 200. Hanya sesudah TLS lolos, izin dan `VpnService` dimulai. TUN meneruskan TCP lewat SOCKS, DNS UDP 53 diubah ke DNS-over-TCP lewat tunnel, UDP lain belum diteruskan. Aplikasi sendiri dikecualikan dari VPN agar query DNS client tidak loop.
+SOCKS5 TCP di `127.0.0.1:1080`, relay UDP murni di `127.0.0.1:1081`. Android menjalankan client native dulu, lalu **verifikasi TLS ClientHello penuh** lewat SOCKS ke `example.com:443` (handshake, sertifikat peer, hostname, HTTP 200); `VpnService` hanya dimulai sesudah TLS lolos. TUN `10.7.0.2/32`, route `0.0.0.0/0`, DNS `8.8.8.8`, aplikasi sendiri dikecualikan agar query client tidak loop. TCP aplikasi lewat TCP-lite ke SOCKS-KCP, UDP aplikasi lewat UDP murni, DNS port 53 fallback relay DNS-over-TCP. TCP-lite belum punya retransmisi downstream sendiri dan belum teruji lapangan.
 
 ## Build dan tes
 
@@ -61,6 +79,6 @@ make all
 make integration
 ```
 
-Selftest: Base32 label <=63 tanpa padding, QNAME gabung, HKDF subkunci beda arah/salt, record len2+ciphertext+tag16, counter64 besar, tag rusak dan kunci arah lain ditolak, query/respons NAPTR.
-Integrasi loopback: unduh 200000 byte acak lewat SOCKS5-NAPTR-KCP-AEAD dan bandingkan isi.
-GitHub Actions satu workflow: fetch KCP, selftest, build server/client, integrasi, upload artifact server, build APK, upload artifact APK.
+Selftest: Base32 label <=63 tanpa padding, QNAME gabung label dan flag tipe, HKDF subkunci TCP/UDP beda arah, record len2+ciphertext+tag16 counter64, tag rusak dan kunci arah lain ditolak, UDP counter4, replay window, fragmentasi acak urutan, query/respons NAPTR TTL0.
+
+Integrasi loopback: TLS HTTPS lewat SOCKS-KCP lebih dulu, blob acak 200000 byte utuh lewat TCP, lalu STUN binding request/response lewat UDP murni, lalu echo UDP 500 byte untuk fragmentasi dua arah.
