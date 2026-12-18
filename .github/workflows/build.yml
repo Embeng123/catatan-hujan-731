@@ -1,4 +1,4 @@
-name: Build EmbengDNS VayDNS
+name: Build catatan hujan
 on:
   push:
     branches: [main]
@@ -19,7 +19,7 @@ jobs:
       - name: Upload server
         uses: actions/upload-artifact@v4
         with:
-          name: embengdns-vaydns-server
+          name: catatan-hujan-server
           path: |
             embengdns-vaydns-server
             embengdns-vaydns-client
@@ -36,5 +36,5 @@ jobs:
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: embengdns-vaydns-apk
+          name: catatan-hujan-apk
           path: build/outputs/apk/debug/*.apk
