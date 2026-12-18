@@ -27,9 +27,9 @@ while True:
             s.sendto(resp,addr)
 PYEOF
 UDP_PID=$!
-./embengdns-vaydns-server --domain d.example.com --psk "$PSK" --port 15353 --bind 127.0.0.1 >"$TMP/server.log" 2>&1 &
+cc -g -fsanitize=address,undefined -std=gnu11 -Ithird_party/kcp -o "$TMP/server-asan" src/server.c src/vaydns.c third_party/kcp/ikcp.c && "$TMP/server-asan" --domain d.example.com --psk "$PSK" --port 15353 --bind 127.0.0.1 >"$TMP/server.log" 2>&1 &
 SERVER_PID=$!
-./embengdns-vaydns-client --domain d.example.com --resolver 127.0.0.1:15353 --psk "$PSK" --socks 11080 >"$TMP/client.log" 2>&1 &
+cc -g -fsanitize=address,undefined -std=gnu11 -Ithird_party/kcp -o "$TMP/client-asan" src/client.c src/vaydns.c third_party/kcp/ikcp.c && "$TMP/client-asan" --domain d.example.com --resolver 127.0.0.1:15353 --psk "$PSK" --socks 11080 >"$TMP/client.log" 2>&1 &
 CLIENT_PID=$!
 cleanup(){ kill $HTTP_PID $TLS_PID $UDP_PID $SERVER_PID $CLIENT_PID 2>/dev/null || true; echo ---server---; cat "$TMP/server.log" || true; echo ---client---; cat "$TMP/client.log" || true; }
 trap cleanup EXIT
