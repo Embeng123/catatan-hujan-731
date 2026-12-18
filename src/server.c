@@ -278,9 +278,9 @@ int main(int argc, char **argv) {
       ikcp_update(s->kcp, (IUINT32)now);
       for (int j = 0; j < MAX_UDP_FLOWS; j++) {
         udpflow *uf = &s->udpflows[j];
-        if (uf->fd >= 0 && now - uf->last_seen > 120000) { close(uf->fd); uf->fd = -1; }
+        if (uf->fd >= 0 && now > uf->last_seen && now - uf->last_seen > 120000) { close(uf->fd); uf->fd = -1; }
       }
-      if (now - s->last_seen > 180000) {
+      if (now > s->last_seen && now - s->last_seen > 180000) {
         for (int j = 0; j < MAX_STREAMS; j++) if (s->streams[j].fd >= 0) close(s->streams[j].fd);
         for (int j = 0; j < MAX_UDP_FLOWS; j++) if (s->udpflows[j].fd >= 0) close(s->udpflows[j].fd);
         ikcp_release(s->kcp); fprintf(stderr, "[sesi] kedaluwarsa cid=%u hs=%d now=%llu last=%llu", s->client_id, s->handshake, (unsigned long long)now, (unsigned long long)s->last_seen); fputc(10, stderr); s->used = 0;
