@@ -91,7 +91,7 @@ static void drain_kcp(client *c){
 static void send_dns(client *c,const uint8_t *wire,size_t wlen){
   char qname[512]; if(vay_qname_from_wire(wire,wlen,c->domain,qname,sizeof qname)<0) return;
   uint8_t pkt[1024]; uint16_t id; vay_random(&id,2);
-  int n=vay_dns_query(id,qname,pkt,sizeof pkt); if(n<0) return;
+  int n=vay_dns_make_query(id,qname,pkt,sizeof pkt); if(n<0) return;
   if(sendto(c->dns_fd,pkt,n,0,(struct sockaddr*)&c->resolver,sizeof c->resolver)>0){
     c->inflight++; c->last_send=vay_now_ms();
   }
