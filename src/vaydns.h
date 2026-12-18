@@ -20,10 +20,10 @@
 #define VAY_WIRE_MAX 82
 #define VAY_B32_MAX 132
 #define VAY_FRAME_HDR 7
-#define VAY_FRAME_DATA_MAX 1024
+#define VAY_FRAME_DATA_MAX 2048
 #define VAY_SALT_LEN 8
 #define VAY_HELLO_LEN 12
-enum { VAY_F_OPEN=1, VAY_F_DATA=2, VAY_F_CLOSE=3, VAY_F_OPEN_OK=4, VAY_F_OPEN_FAIL=5 };
+enum { VAY_F_OPEN=1, VAY_F_DATA=2, VAY_F_CLOSE=3, VAY_F_OPEN_OK=4, VAY_F_OPEN_FAIL=5, VAY_F_UDP=6 }; typedef struct { uint32_t hi; uint64_t bits; int init; } vay_replay; int vay_replay_check(vay_replay *r, uint32_t counter);
 int vay_b32_encode(const uint8_t *in, size_t len, char *out, size_t cap);
 int vay_b32_decode(const char *in, size_t len, uint8_t *out, size_t cap);
 int vay_hex32(const char *hex, uint8_t out[32]);
