@@ -11,10 +11,10 @@ import java.security.cert.Certificate;
 import javax.net.ssl.*;
 public class MainActivity extends Activity {
   static { System.loadLibrary("vaydns"); }
-  native int nativeRun(String domain, String resolver, String psk, int port);
-  native void nativeStop();
+  static native int nativeRun(String domain, String resolver, String psk, int port);
+  static native void nativeStop();
   EditText domain, resolver, psk;
-  TextView log;
+  TextView log; TextView statusView; ScrollView scrollView; int shownSvcLog; android.os.Handler uiHandler = new android.os.Handler(android.os.Looper.getMainLooper()); Runnable statusPoll = () -> { updateStatus(); uiHandler.postDelayed(statusPoll, 700); };
   Button start, stop;
   // State proses, bukan state Activity: rotasi/buka ulang layar tidak boleh
   // melahirkan client native kedua yang berebut SOCKS 1080 (rc=1 di #79).
@@ -22,7 +22,7 @@ public class MainActivity extends Activity {
   static volatile boolean desired;
   static volatile int generation;
   static String activeConfig = "";
-  void say(String s) { runOnUiThread(() -> { if (log != null) log.append(s + "\n"); }); }
+  void say(String s) { String line = "[" + new java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.US).format(new java.util.Date()) + "] " + s; runOnUiThread(() -> { if (log != null) { log.append(line).append((char) 10); if (scrollView != null) scrollView.post(() -> scrollView.fullScroll(android.view.View.FOCUS_DOWN)); } }); } void updateStatus() { if (statusView == null) return; String svc = VayVpnService.logSnapshot(); if (svc.length() < shownSvcLog) shownSvcLog = 0; if (svc.length() > shownSvcLog) { if (log != null) log.append(svc.substring(shownSvcLog)); shownSvcLog = svc.length(); if (scrollView != null) scrollView.post(() -> scrollView.fullScroll(android.view.View.FOCUS_DOWN)); } statusView.setText("Status: " + VayVpnService.vpnStatus + (desired && !VayVpnService.vpnRunning ? " (client/supervise jalan, menunggu TUN)" : "")); if (start != null) start.setEnabled(!desired); if (stop != null) stop.setEnabled(desired || VayVpnService.vpnRunning); } void stopVpnService() { Intent i = new Intent(this, VayVpnService.class); i.setAction(VayVpnService.ACTION_STOP); try { startService(i); } catch (Exception e) { say("Kirim ACTION_STOP ke VpnService gagal: " + e); } stopService(new Intent(this, VayVpnService.class)); } protected void onDestroy() { uiHandler.removeCallbacks(statusPoll); super.onDestroy(); }
   EditText field(LinearLayout root, String hint, String val) {
     EditText e = new EditText(this); e.setHint(hint); e.setText(val); e.setSingleLine(true);
     root.addView(e); return e;
@@ -34,22 +34,22 @@ public class MainActivity extends Activity {
     root.setOrientation(LinearLayout.VERTICAL); root.setPadding(32, 32, 32, 32);
     TextView title = new TextView(this);
     title.setText("EmbengDNS VayDNS\nNAPTR saja, KCP ikcp, PSK ChaCha20-Poly1305");
-    title.setTextSize(20); root.addView(title);
+    title.setTextSize(20); root.addView(title); statusView = new TextView(this); statusView.setTextSize(17); statusView.setText("Status: " + VayVpnService.vpnStatus); root.addView(statusView);
     domain = field(root, "Domain tunnel, mis. d.example.com", p.getString("domain", ""));
     resolver = field(root, "Resolver, mis. 8.8.8.8:53", p.getString("resolver", "8.8.8.8:53"));
     psk = field(root, "PSK 64 hex", p.getString("psk", ""));
     start = new Button(this); start.setText("Mulai: SOCKS, verifikasi TLS penuh, lalu VPN"); root.addView(start);
     stop = new Button(this); stop.setText("Berhenti"); root.addView(stop);
-    log = new TextView(this); ScrollView sv = new ScrollView(this); sv.addView(log); root.addView(sv);
+    log = new TextView(this); scrollView = new ScrollView(this); scrollView.addView(log); root.addView(scrollView);
     setContentView(root);
     start.setOnClickListener(v -> startAll());
-    stop.setOnClickListener(v -> stopAll());
+    stop.setOnClickListener(v -> stopAll()); updateStatus(); uiHandler.removeCallbacks(statusPoll); uiHandler.post(statusPoll); if (!desired && !VayVpnService.vpnRunning) say("Siap — Status: ○ Berhenti. Tekan Mulai; log tahap client, verifikasi TLS, lalu VPN tampil di sini (auto-scroll).");
     if (desired) say("Client native masih berjalan dari sesi layar sebelumnya; SOCKS 127.0.0.1:1080 tetap dipakai, tidak start ganda.");
   }
   void stopAll() {
     synchronized (MainActivity.class) { desired = false; generation++; activeConfig = ""; nativeStop(); }
-    stopService(new Intent(this, VayVpnService.class));
-    say("Berhenti diminta. VpnService dihentikan dan client native melepas SOCKS 1080/UDP 1081; tekan Mulai untuk restart bersih.");
+    stopVpnService();
+    say("■ Berhenti ditekan: client native dimatikan (nativeStop), ACTION_STOP + stopService dikirim ke VpnService untuk menutup TUN. Tunggu log ○ VPN BERHENTI, Status jadi ○ Berhenti, dan logo VPN hilang dari status bar."); updateStatus(); tekan Mulai untuk restart bersih.");
   }
   void supervise(int gen, String d, String r, String k) {
     int failures = 0, busy = 0, lastRc = 0;
@@ -71,7 +71,7 @@ public class MainActivity extends Activity {
         if (failures >= 10) {
           synchronized (MainActivity.class) { if (gen == generation) { desired = false; activeConfig = ""; } }
           say("Client native berhenti rc=" + rc + " dan gagal hidup lagi 10 kali. VpnService dihentikan agar internet tidak blackhole; tekan Mulai untuk coba lagi.");
-          stopService(new Intent(this, VayVpnService.class));
+          stopVpnService();
           break;
         }
         say("Client native berhenti rc=" + rc + ". Menghidupkan lagi SOCKS 1080 (percobaan " + failures + "/10) tanpa mematikan VpnService...");
@@ -127,7 +127,7 @@ public class MainActivity extends Activity {
   }
   void startVpn() {
     if (!desired) { say("VpnService tidak dimulai karena Berhenti sudah ditekan."); return; }
-    startService(new Intent(this, VayVpnService.class)); say("VpnService dimulai.");
+    say("▶ Memulai VpnService/TUN — tunggu log ● VPN BERJALAN dan Status ● Berjalan"); startService(new Intent(this, VayVpnService.class)); runOnUiThread(() -> updateStatus()); say("VpnService dimulai.");
   }
   protected void onActivityResult(int req, int res, Intent data) {
     super.onActivityResult(req, res, data);
