@@ -61,6 +61,54 @@ void vay_random(void *buf, size_t len) {
 /* ChaCha20-Poly1305 RFC 8439. */
 static uint32_t ld32(const uint8_t *p){return (uint32_t)p[0]|((uint32_t)p[1]<<8)|((uint32_t)p[2]<<16)|((uint32_t)p[3]<<24);}
 
+static void hkdf(const uint8_t*,size_t,const uint8_t*,size_t,const uint8_t*,size_t,uint8_t*);void vay_derive_udp_key(const uint8_t psk[32], const uint8_t salt_c[8],
+                        const uint8_t salt_s[8], int dir, uint8_t out[32]) {
+  uint8_t salt[16]; memcpy(salt, salt_c, 8); memcpy(salt + 8, salt_s, 8);
+  const char *info = dir ? "embeng-vaydns-v3 udp-s2c" : "embeng-vaydns-v3 udp-c2s";
+  hkdf(psk, 32, salt, 16, (const uint8_t *)info, strlen(info), out);
+}
+int vay_frag_feed(vay_frag *slots, int nslots, const uint8_t *plain, size_t plen,
+                  uint64_t now_ms, uint16_t *flow_out, uint8_t ip_out[4],
+                  uint16_t *port_out, uint8_t *out, size_t cap) {
+  if (plen < VAY_UDP_HDR) return -1;
+  uint16_t flow = (uint16_t)((plain[0] << 8) | plain[1]);
+  uint16_t fid = (uint16_t)((plain[2] << 8) | plain[3]);
+  uint8_t idx = plain[4], cnt = plain[5];
+  size_t dlen = plen - VAY_UDP_HDR;
+  if (!cnt || cnt > VAY_UDP_FRAG_MAX || idx >= cnt || dlen > VAY_UDP_FRAG_DATA) return -1;
+  if (idx + 1 < cnt && dlen != VAY_UDP_FRAG_DATA) return -1;
+  vay_frag *s = NULL, *free_slot = NULL;
+  for (int i = 0; i < nslots; i++) {
+    if (slots[i].used && slots[i].expires_ms < now_ms) slots[i].used = 0;
+    if (slots[i].used && slots[i].flow == flow && slots[i].frag_id == fid) s = &slots[i];
+    if (!slots[i].used && !free_slot) free_slot = &slots[i];
+  }
+  if (!s) {
+    if (!free_slot) return -1;
+    s = free_slot; memset(s, 0, sizeof(*s));
+    s->used = 1; s->flow = flow; s->frag_id = fid; s->cnt = cnt;
+    memcpy(s->ip, plain + 6, 4);
+    s->port = (uint16_t)((plain[10] << 8) | plain[11]);
+  }
+  if (s->cnt != cnt || memcmp(s->ip, plain + 6, 4) ||
+      s->port != (uint16_t)((plain[10] << 8) | plain[11])) return -1;
+  s->expires_ms = now_ms + 5000;
+  if (!(s->got & (1u << idx))) {
+    memcpy(s->buf + (size_t)idx * VAY_UDP_FRAG_DATA, plain + VAY_UDP_HDR, dlen);
+    s->frag_len[idx] = (uint16_t)dlen;
+    s->got |= (1u << idx);
+  }
+  uint32_t want = cnt == 32 ? 0xffffffffu : ((1u << cnt) - 1);
+  if (s->got != want) return 0;
+  size_t total = 0;
+  for (int i = 0; i < cnt; i++) total += s->frag_len[i];
+  if (total > cap) { s->used = 0; return -1; }
+  memcpy(out, s->buf, total);
+  *flow_out = flow; memcpy(ip_out, s->ip, 4); *port_out = s->port;
+  s->used = 0;
+  return (int)total;
+}
+
 static void chacha_xor(const uint8_t key[32],const uint8_t nonce[12],uint32_t ctr,const uint8_t *in,uint8_t *out,size_t len); static void vay_derive_old_unused(const uint8_t psk[32],const uint8_t salt_c[8],const uint8_t salt_s[8],int dir,uint8_t out[32]){
   uint8_t in[64]={0},nonce[12]={0};
   memcpy(in,"embeng-vaydns-v2-session",24); memcpy(in+24,salt_c,8); memcpy(in+32,salt_s,8); in[40]=(uint8_t)dir;
