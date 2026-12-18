@@ -1,6 +1,6 @@
-# EmbengDNS VayDNS
+# Catatan Hujan catatan hujan
 
-Client dan server C gaya VayDNS. Repo lama `Embeng123/kucing-oren-123` adalah backup ENet+PSK, branch `backup-enet-psk-57ccf8a`, jangan dihapus.
+Client dan server C gaya catatan hujan. Repo lama `kucing-oren-123` adalah backup ENet+PSK, branch `backup-enet-psk-57ccf8a`, jangan dihapus.
 
 ## Keputusan desain
 
@@ -9,10 +9,10 @@ Client dan server C gaya VayDNS. Repo lama `Embeng123/kucing-oren-123` adalah ba
 - Enkripsi **PSK ChaCha20-Poly1305**, bukan Noise pubkey. PSK 32 byte ditulis 64 hex.
 - TCP: AEAD **di atas stream KCP**, bukan per-datagram di bawah KCP.
 - UDP aplikasi: **UDP murni** datagram langsung, bukan digabung stream TCP. DNS port 53 di Android memakai fallback relay DNS-over-TCP lewat KCP.
-- ClientID **2 byte** bawaan VayDNS, sekaligus conv KCP.
+- ClientID **2 byte** bawaan catatan hujan, sekaligus conv KCP.
 - Base32 lowercase, tanpa padding `=`, label QNAME **<=63**, server menggabung semua label sebelum domain tunnel lalu decode.
 - Query ID unik berurutan dari nilai awal acak.
-- **Shared pacer** client: semua query KCP+UDP+poll dibatasi **2000 PPS**, burst 128, maksimum 32 query terbang.
+- **Shared pacer** client: semua query KCP+UDP+poll dibatasi **2000 PPS**, burst 128, maksimum 64 query terbang.
 
 ## Wire format v3
 
@@ -28,16 +28,16 @@ Wire maksimum 82 byte, Base32 maksimum 132 char, label `63+63+6`. Upstream QNAME
 ### TCP di dalam stream KCP
 
 1. Handshake salt sesi: client kirim `'V' '1' salt_c[8] client_id`, server balas `'V' '1' salt_s[8] client_id`. Salt acak unik tiap sesi.
-2. Subkunci **HKDF-SHA256**: salt `salt_c||salt_s`, IKM PSK, info terpisah `embeng-vaydns-v3 c2s` dan `embeng-vaydns-v3 s2c`.
+2. Subkunci **HKDF-SHA256**: salt `salt_c||salt_s`, IKM PSK, info terpisah `info HKDF v3 c2s` dan `info HKDF v3 s2c`.
 3. Record AEAD: `len u16be | ciphertext(frame) | tag16`, len adalah panjang ciphertext+tag. Counter **64-bit implisit** mulai 0 naik 1 per record per arah, nonce dari arah, counter64, ClientID. Salt sesi unik + subkunci arah + counter membuat nonce tidak dipakai ulang.
 4. Frame plaintext: `stream_id u32be | type u8 | len u16be | payload`, type OPEN/DATA/CLOSE/OPEN_OK/OPEN_FAIL, payload data maksimum 2048.
 5. Partial read stream KCP ditangani buffer: handshake dan record hanya diproses sesudah byte lengkap terkumpul.
 
-KCP tuning: MTU 79, nodelay, interval 10 ms, resend 2, congestion control mati, window 128/128, min RTO 200 ms. Poll aktif 5 ms, idle 500 ms, tetap kena shared pacer 2000 PPS.
+KCP tuning: MTU 79, nodelay, interval 10 ms, resend 2, congestion control mati, window 64/64, min RTO 200 ms. Poll aktif 5 ms, idle 500 ms, tetap kena shared pacer 2000 PPS.
 
 ### UDP murni
 
-Subkunci HKDF terpisah info `embeng-vaydns-v3 udp-c2s` dan `embeng-vaydns-v3 udp-s2c`, salt sesi yang sama. Per datagram:
+Subkunci HKDF terpisah info `info HKDF v3 udp-c2s` dan `info HKDF v3 udp-s2c`, salt sesi yang sama. Per datagram:
 
 ```
 client_id u16be | tipe 1 | client_id u16be | counter u32be | ciphertext | tag16
@@ -53,7 +53,7 @@ Catatan keamanan: segmen KCP di datagram tidak terautentikasi, jadi pihak yang t
 ## Server port C
 
 ```sh
-./embengdns-vaydns-server --domain d.example.com --psk <64hex> --port 5353 --bind 0.0.0.0
+./catatan-hujan-server --domain d.example.com --psk <64hex> --port 5353 --bind 0.0.0.0
 ```
 
 - Default contoh port **5353** agar tidak perlu root.
@@ -66,7 +66,7 @@ Catatan keamanan: segmen KCP di datagram tidak terautentikasi, jadi pihak yang t
 ## Client dan Android
 
 ```sh
-./embengdns-vaydns-client --domain d.example.com --resolver 8.8.8.8:53 --psk <64hex> --socks 1080
+./Catatan Hujan-catatan hujan-client --domain d.example.com --resolver 8.8.8.8:53 --psk <64hex> --socks 1080
 ```
 
 SOCKS5 TCP di `127.0.0.1:1080`, relay UDP murni di `127.0.0.1:1081`. Android menjalankan client native dulu, lalu **verifikasi TLS ClientHello penuh** lewat SOCKS ke `example.com:443` (handshake, sertifikat peer, hostname, HTTP 200); `VpnService` hanya dimulai sesudah TLS lolos. TUN `10.7.0.2/32`, route `0.0.0.0/0`, DNS `8.8.8.8`, aplikasi sendiri dikecualikan agar query client tidak loop. TCP aplikasi lewat TCP-lite ke SOCKS-KCP, UDP aplikasi lewat UDP murni, DNS port 53 fallback relay DNS-over-TCP. TCP-lite belum punya retransmisi downstream sendiri dan belum teruji lapangan.
