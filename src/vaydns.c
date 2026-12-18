@@ -49,7 +49,7 @@ uint64_t vay_now_ms(void) {
 }
 void vay_random(void *buf, size_t len) {
 #ifdef __ANDROID__
-  if (getrandom(buf, len, 0) == (ssize_t)len) return;
+  arc4random_buf(buf, len); return;
 #else
   int fd = open("/dev/urandom", O_RDONLY);
   if (fd >= 0) { ssize_t n = read(fd, buf, len); close(fd); if (n == (ssize_t)len) return; }
