@@ -18,7 +18,7 @@
 #define MAX_UDP_FLOWS 32
 static volatile sig_atomic_t stop_flag = 0;
 typedef struct session session;
-typedef struct { int fd; uint32_t id; int connecting; uint8_t out[65536]; size_t out_len, out_off; } stream;
+typedef struct { int fd; uint32_t id; int connecting; struct addrinfo *addrs, *next_addr; char target[300]; uint64_t connect_deadline, open_deadline; int open_ok_sent, sent_any, recv_any, retried, sent_overflow; uint8_t sent_buf[8192]; size_t sent_len; uint8_t out[65536]; size_t out_len, out_off; } stream;
 typedef struct { int fd; uint16_t flow; uint8_t ip[4]; uint16_t port; uint64_t last_seen; } udpflow;
 struct session {
   int used, handshake; uint16_t client_id; uint64_t tx_counter, rx_counter;
@@ -55,22 +55,17 @@ static void send_frame(session *s, uint32_t id, int type, const uint8_t *data, s
   ikcp_send(s->kcp, (const char *)rec, n);
 }
 static stream *find_stream(session *s, uint32_t id) { for (int i = 0; i < MAX_STREAMS; i++) if (s->streams[i].fd >= 0 && s->streams[i].id == id) return &s->streams[i]; return NULL; }
-static void close_stream(session *s, stream *st, int notify) { if (st->fd < 0) return; if (notify) send_frame(s, st->id, VAY_F_CLOSE, NULL, 0); close(st->fd); st->fd = -1; st->out_len = st->out_off = 0; }
+static void close_stream(session *s, stream *st, int notify) { if (st->fd < 0 && !st->addrs) return; if (notify && st->fd >= 0) send_frame(s, st->id, VAY_F_CLOSE, NULL, 0); if (st->fd >= 0) close(st->fd); st->fd = -1; if (st->addrs) { freeaddrinfo(st->addrs); st->addrs = st->next_addr = NULL; } st->out_len = st->out_off = 0; }
 static void queue_out(stream *st, const uint8_t *data, size_t len) {
   if (st->out_off) { memmove(st->out, st->out + st->out_off, st->out_len - st->out_off); st->out_len -= st->out_off; st->out_off = 0; }
   if (len > sizeof st->out - st->out_len) len = sizeof st->out - st->out_len;
   memcpy(st->out + st->out_len, data, len); st->out_len += len; fprintf(stderr, "[stream] queue id=%u len=%zu out=%zu", st->id, len, st->out_len); fputc(10, stderr);
 }
-static int connect_target(const char *target) {
+/* OPEN mencoba semua alamat resolusi (IPv4 dulu): alamat pertama bisa menolak, menutup, atau menggantung walau alamat lain sehat; dulu itu langsung OPEN_FAIL atau OPEN_OK lalu CLOSE. */ static void addr_str(const struct addrinfo *ai, char *buf, size_t n) { const void *p = ai->ai_family == AF_INET6 ? (const void *)&((struct sockaddr_in6 *)ai->ai_addr)->sin6_addr : (const void *)&((struct sockaddr_in *)ai->ai_addr)->sin_addr; if (!inet_ntop(ai->ai_family, p, buf, n)) snprintf(buf, n, "?"); } static int try_next_addr(stream *st) { while (st->next_addr && vay_now_ms() < st->open_deadline) { struct addrinfo *ai = st->next_addr; st->next_addr = ai->ai_next; char ab[64]; addr_str(ai, ab, sizeof ab); int fd = socket(ai->ai_family, SOCK_STREAM, 0); if (fd < 0) continue; set_nonblock(fd); if (connect(fd, ai->ai_addr, ai->ai_addrlen) < 0 && errno != EINPROGRESS) { fprintf(stderr, "[open] id=%u target=%s addr=%s gagal=%s\n", st->id, st->target, ab, strerror(errno)); close(fd); continue; } fprintf(stderr, "[open] id=%u target=%s coba addr=%s fam=%d\n", st->id, st->target, ab, ai->ai_family); st->fd = fd; st->connecting = 1; uint64_t dl = vay_now_ms() + 3000; st->connect_deadline = dl < st->open_deadline ? dl : st->open_deadline; return 1; } return 0; } static int open_target(stream *st, const char *target) {
   char buf[300]; snprintf(buf, sizeof buf, "%s", target); char *colon = strrchr(buf, ':'); if (!colon) return -1; *colon = 0;
   struct addrinfo hints = {0}, *res = NULL; hints.ai_socktype = SOCK_STREAM;
-  if (getaddrinfo(buf, colon + 1, &hints, &res) || !res) return -1;
-  int fd = socket(res->ai_family, SOCK_STREAM, 0); if (fd < 0) { freeaddrinfo(res); return -1; }
-  set_nonblock(fd);
-  if (connect(fd, res->ai_addr, res->ai_addrlen) < 0 && errno != EINPROGRESS) { close(fd); freeaddrinfo(res); return -1; }
-  freeaddrinfo(res); return fd;
-}
-static void handle_frame(session *s, const uint8_t *f, size_t len) { if (len >= 7) fprintf(stderr, "[frame] server terima type=%d len=%zu\n", f[4], len);
+  int gai = getaddrinfo(buf, colon + 1, &hints, &res); if (gai || !res) { fprintf(stderr, "[open] id=%u target=%s resolusi gagal=%s ", st->id, target, gai_strerror(gai)); fputc(10, stderr); if (res) freeaddrinfo(res); return -1; } struct addrinfo *v4 = NULL, **v4t = &v4, *rest = NULL, **restt = &rest; for (struct addrinfo *ai = res; ai; ) { struct addrinfo *nx = ai->ai_next; ai->ai_next = NULL; if (ai->ai_family == AF_INET) { *v4t = ai; v4t = &ai->ai_next; } else { *restt = ai; restt = &ai->ai_next; } ai = nx; } *v4t = rest; st->addrs = st->next_addr = v4 ? v4 : rest; snprintf(st->target, sizeof st->target, "%s", target); if (!st->open_deadline) st->open_deadline = vay_now_ms() + 10000; if (!try_next_addr(st)) { freeaddrinfo(st->addrs); st->addrs = st->next_addr = NULL; return -1; } return 0; } /* Putus sebelum balasan apa pun: coba alamat berikut / resolusi ulang sekali, putar ulang byte yang sudah terkirim (mis. ClientHello), jangan kirim CLOSE dulu. */ static int retry_open(session *s, stream *st, const char *why) { if (st->recv_any || st->sent_overflow || vay_now_ms() >= st->open_deadline) return 0; size_t pending = st->out_len - st->out_off; if (st->sent_len + pending > sizeof st->out) return 0; fprintf(stderr, "[open] id=%u target=%s %s sebelum balasan, coba lagi ", st->id, st->target, why); fputc(10, stderr); if (st->fd >= 0) close(st->fd); st->fd = -1; st->connecting = 0; int ok = try_next_addr(st); if (!ok && !st->retried) { st->retried = 1; char tgt[300]; snprintf(tgt, sizeof tgt, "%s", st->target); if (st->addrs) freeaddrinfo(st->addrs); st->addrs = st->next_addr = NULL; ok = open_target(st, tgt) == 0; } if (!ok) { send_frame(s, st->id, st->open_ok_sent ? VAY_F_CLOSE : VAY_F_OPEN_FAIL, NULL, 0); close_stream(s, st, 0); return 1; } if (st->sent_len) { memmove(st->out + st->sent_len, st->out + st->out_off, pending); memcpy(st->out, st->sent_buf, st->sent_len); st->out_len = st->sent_len + pending; st->out_off = 0; st->sent_len = 0; st->sent_any = 0; } return 1; }
+  static void handle_frame(session *s, const uint8_t *f, size_t len) { if (len >= 7) fprintf(stderr, "[frame] server terima type=%d len=%zu\n", f[4], len);
   if (len < VAY_FRAME_HDR) return;
   uint32_t id = ((uint32_t)f[0] << 24) | ((uint32_t)f[1] << 16) | ((uint32_t)f[2] << 8) | f[3];
   int type = f[4]; size_t plen = ((size_t)f[5] << 8) | f[6]; if (plen > len - 7) return;
@@ -80,9 +75,9 @@ static void handle_frame(session *s, const uint8_t *f, size_t len) { if (len >= 
     memcpy(target, f + 7, plen); target[plen] = 0;
     stream *slot = NULL; for (int i = 0; i < MAX_STREAMS; i++) if (s->streams[i].fd < 0) { slot = &s->streams[i]; break; }
     if (!slot) { send_frame(s, id, VAY_F_OPEN_FAIL, NULL, 0); return; }
-    int fd = connect_target(target);
-    if (fd < 0) { send_frame(s, id, VAY_F_OPEN_FAIL, NULL, 0); return; }
-    memset(slot, 0, sizeof *slot); slot->fd = fd; slot->id = id; slot->connecting = 1;
+    memset(slot, 0, sizeof *slot); slot->fd = -1; slot->id = id;
+    if (open_target(slot, target) < 0) { send_frame(s, id, VAY_F_OPEN_FAIL, NULL, 0); return; }
+    /* connecting/deadline diisi try_next_addr */
   } else if (type == VAY_F_DATA) { stream *st = find_stream(s, id); if (st) queue_out(st, f + 7, plen); }
   else if (type == VAY_F_CLOSE) { stream *st = find_stream(s, id); if (st) close_stream(s, st, 0); }
 }
@@ -191,7 +186,7 @@ static void on_query_one(void) {
   int type = wlen >= 3 ? wire[2] : VAY_WIRE_KCP;
   if (type == VAY_WIRE_KCP && wlen > 3) { ikcp_input(s->kcp, (const char *)wire + 3, wlen - 3); drain_kcp(s); static uint64_t last_stat; if (now - last_stat > 5000) { last_stat = now; fprintf(stderr, "[stat] server downq=%d waitsnd=%d hs=%d", (s->downq_tail - s->downq_head + 256) % 256, ikcp_waitsnd(s->kcp), s->handshake); fputc(10, stderr); } }
   else if (type == VAY_WIRE_UDP) on_udp_wire(s, wire, wlen, now);
-  ikcp_update(s->kcp, (IUINT32)now);
+  ikcp_update(s->kcp, (IUINT32)now); for (int j = 0; j < MAX_STREAMS; j++) { stream *st = &s->streams[j]; if (st->fd >= 0 && st->connecting && now > st->connect_deadline) { st->connecting = 0; if (!retry_open(s, st, "connect timeout")) { send_frame(s, st->id, VAY_F_OPEN_FAIL, NULL, 0); close_stream(s, st, 0); } } }
   ikcp_flush(s->kcp); uint8_t down[VAY_WIRE_MAX]; int dlen; static uint64_t last_stat2; if (now - last_stat2 > 5000) { last_stat2 = now; fprintf(stderr, "[stat] serverpoll wlen=%d downq=%d waitsnd=%d kcpin=%zu txctr=%llu cid=%u hs=%d", wlen, (s->downq_tail - s->downq_head + 256) % 256, ikcp_waitsnd(s->kcp), s->kcp_in_len, (unsigned long long)s->tx_counter, s->client_id, s->handshake); fputc(10, stderr); }
   if (s->downq_head != s->downq_tail) {
     dlen = s->downq_len[s->downq_head]; memcpy(down, s->downq[s->downq_head], dlen);
@@ -258,30 +253,30 @@ int main(int argc, char **argv) {
       if (st->connecting && (pf[k].revents & (POLLOUT | POLLERR | POLLHUP))) {
         int err = 0; socklen_t elen = sizeof err; getsockopt(st->fd, SOL_SOCKET, SO_ERROR, &err, &elen);
         st->connecting = 0;
-        if (err) { send_frame(s, st->id, VAY_F_OPEN_FAIL, NULL, 0); close_stream(s, st, 0); continue; }
-        send_frame(s, st->id, VAY_F_OPEN_OK, NULL, 0);
+        if (err) { if (retry_open(s, st, strerror(err))) continue; send_frame(s, st->id, VAY_F_OPEN_FAIL, NULL, 0); close_stream(s, st, 0); continue; } if (pf[k].revents & (POLLERR | POLLHUP)) { if (retry_open(s, st, "peer menutup saat connect")) continue; send_frame(s, st->id, VAY_F_OPEN_FAIL, NULL, 0); close_stream(s, st, 0); continue; }
+        st->open_ok_sent = 1; fprintf(stderr, "[open] id=%u target=%s OPEN_OK ", st->id, st->target); fputc(10, stderr); send_frame(s, st->id, VAY_F_OPEN_OK, NULL, 0);
       }
       if (pf[k].revents & POLLIN) {
         uint8_t buf[VAY_FRAME_DATA_MAX]; ssize_t n = recv(st->fd, buf, sizeof buf, 0);
-        if (n > 0) send_frame(s, st->id, VAY_F_DATA, buf, n);
-        else if (n == 0 || (errno != EAGAIN && errno != EWOULDBLOCK)) close_stream(s, st, 1);
+        if (n > 0) { st->recv_any = 1; send_frame(s, st->id, VAY_F_DATA, buf, n); }
+        else if (n == 0 || (errno != EAGAIN && errno != EWOULDBLOCK)) { if (!retry_open(s, st, n == 0 ? "peer menutup" : strerror(errno))) close_stream(s, st, 1); }
       }
       if (st->fd >= 0 && (pf[k].revents & POLLOUT) && st->out_len > st->out_off) {
         ssize_t n = send(st->fd, st->out + st->out_off, st->out_len - st->out_off, 0);
-        if (n > 0) { st->out_off += n; if (st->out_off == st->out_len) st->out_off = st->out_len = 0; }
-        else if (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK) close_stream(s, st, 1);
+        if (n > 0) { st->sent_any = 1; if (!st->recv_any && !st->sent_overflow) { if (st->sent_len + (size_t)n <= sizeof st->sent_buf) { memcpy(st->sent_buf + st->sent_len, st->out + st->out_off, n); st->sent_len += n; } else st->sent_overflow = 1; } st->out_off += n; if (st->out_off == st->out_len) st->out_off = st->out_len = 0; }
+        else if (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK) { if (!retry_open(s, st, strerror(errno))) close_stream(s, st, 1); }
       }
-      if (st->fd >= 0 && (pf[k].revents & (POLLERR | POLLHUP)) && !st->connecting) close_stream(s, st, 1);
+      if (st->fd >= 0 && (pf[k].revents & (POLLERR | POLLHUP)) && !st->connecting) { if (!retry_open(s, st, "peer menutup")) close_stream(s, st, 1); }
     }
     for (int i = 0; i < MAX_SESSIONS; i++) {
       session *s = &srv.sessions[i]; if (!s->used) continue;
-      ikcp_update(s->kcp, (IUINT32)now);
+      ikcp_update(s->kcp, (IUINT32)now); for (int j = 0; j < MAX_STREAMS; j++) { stream *st = &s->streams[j]; if (st->fd >= 0 && st->connecting && now > st->connect_deadline) { st->connecting = 0; if (!retry_open(s, st, "connect timeout")) { send_frame(s, st->id, VAY_F_OPEN_FAIL, NULL, 0); close_stream(s, st, 0); } } }
       for (int j = 0; j < MAX_UDP_FLOWS; j++) {
         udpflow *uf = &s->udpflows[j];
         if (uf->fd >= 0 && now > uf->last_seen && now - uf->last_seen > 120000) { close(uf->fd); uf->fd = -1; }
       }
       if (now > s->last_seen && now - s->last_seen > 180000) {
-        for (int j = 0; j < MAX_STREAMS; j++) if (s->streams[j].fd >= 0) close(s->streams[j].fd);
+        for (int j = 0; j < MAX_STREAMS; j++) { if (s->streams[j].fd >= 0) close(s->streams[j].fd); if (s->streams[j].addrs) { freeaddrinfo(s->streams[j].addrs); s->streams[j].addrs = s->streams[j].next_addr = NULL; } }
         for (int j = 0; j < MAX_UDP_FLOWS; j++) if (s->udpflows[j].fd >= 0) close(s->udpflows[j].fd);
         ikcp_release(s->kcp); fprintf(stderr, "[sesi] kedaluwarsa cid=%u hs=%d now=%llu last=%llu", s->client_id, s->handshake, (unsigned long long)now, (unsigned long long)s->last_seen); fputc(10, stderr); s->used = 0;
       }
