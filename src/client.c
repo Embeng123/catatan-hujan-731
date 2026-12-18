@@ -14,7 +14,7 @@
 #include <sys/socket.h>
 #include <unistd.h>
 #define MAX_STREAMS 64
-#define MAX_INFLIGHT 16
+#define MAX_INFLIGHT 64
 #define MAX_UDP_FLOWS 64
 volatile sig_atomic_t vay_stop = 0;
 typedef struct { int fd; uint32_t id; int state; uint8_t in[8192]; size_t in_len; uint8_t out[65536]; size_t out_len, out_off; } stream;
@@ -42,7 +42,7 @@ static int queue_up(client *c, const uint8_t *wire, int len, int is_kcp) {
   c->upq_tail = (c->upq_tail + 1) % 256; return 0;
 }
 static int kcp_output(const char *buf, int len, ikcpcb *kcp, void *user) {
-  (void)kcp; client *c = user; fprintf(stderr, "[kcp] client output len=%d", len); fputc(10, stderr); if (len > VAY_KCP_MTU) return 0;
+  (void)kcp; client *c = user; if (len > VAY_KCP_MTU) return 0;
   uint8_t wire[VAY_WIRE_MAX]; wire[0] = c->client_id >> 8; wire[1] = c->client_id; wire[2] = VAY_WIRE_KCP;
   memcpy(wire + 3, buf, len); queue_up(c, wire, len + 3, 1); return 0;
 }
@@ -145,7 +145,7 @@ static void on_dns_one(client *c, uint64_t now) {
   uint16_t cid = ((uint16_t)wire[0] << 8) | wire[1]; if (cid != c->client_id) return;
   if (c->inflight > 0) c->inflight--;
   int type = wlen >= 3 ? wire[2] : VAY_WIRE_KCP;
-  if (type == VAY_WIRE_KCP && wlen > 3) { ikcp_input(c->kcp, (const char *)wire + 3, wlen - 3); drain_kcp(c); }
+  if (type == VAY_WIRE_KCP && wlen > 3) { ikcp_input(c->kcp, (const char *)wire + 3, wlen - 3); drain_kcp(c); ikcp_flush(c->kcp); }
   else if (type == VAY_WIRE_UDP) on_udp_down(c, wire, wlen, now);
 }
 static void on_dns(client *c, uint64_t now) { for (int i = 0; i < 64; i++) on_dns_one(c, now); }
@@ -196,7 +196,7 @@ static void pacer(client *c, uint64_t now) {
     c->upq_head = (c->upq_head + 1) % 256;
   }
   int active = c->upq_head != c->upq_tail || ikcp_waitsnd(c->kcp) > 0;
-  uint64_t interval = active ? 5 : 500;
+  uint64_t interval = active ? 1 : 500;
   if (c->inflight < MAX_INFLIGHT && now - c->last_poll >= interval && pacer_take(c, now)) {
     c->last_poll = now;
     uint8_t poll_wire[3] = {c->client_id >> 8, c->client_id, VAY_WIRE_KCP};
