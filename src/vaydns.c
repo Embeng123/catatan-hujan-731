@@ -61,11 +61,11 @@ void vay_random(void *buf, size_t len) {
 /* ChaCha20-Poly1305 RFC 8439. */
 static uint32_t ld32(const uint8_t *p){return (uint32_t)p[0]|((uint32_t)p[1]<<8)|((uint32_t)p[2]<<16)|((uint32_t)p[3]<<24);}
 
-static void hkdf(const uint8_t*,size_t,const uint8_t*,size_t,const uint8_t*,size_t,uint8_t*);void vay_derive_udp_key(const uint8_t psk[32], const uint8_t salt_c[8],
+static void hmac_sha256(const uint8_t*,size_t,const uint8_t*,size_t,uint8_t*);void vay_derive_udp_key(const uint8_t psk[32], const uint8_t salt_c[8],
                         const uint8_t salt_s[8], int dir, uint8_t out[32]) {
   uint8_t salt[16]; memcpy(salt, salt_c, 8); memcpy(salt + 8, salt_s, 8);
   const char *info = dir ? "embeng-vaydns-v3 udp-s2c" : "embeng-vaydns-v3 udp-c2s";
-  hkdf(psk, 32, salt, 16, (const uint8_t *)info, strlen(info), out);
+  uint8_t prk[32],info2[64];hmac_sha256(salt,16,psk,32,prk);memcpy(info2,info,strlen(info));info2[strlen(info)]=1;hmac_sha256(prk,32,info2,strlen(info)+1,out);
 }
 int vay_frag_feed(vay_frag *slots, int nslots, const uint8_t *plain, size_t plen,
                   uint64_t now_ms, uint16_t *flow_out, uint8_t ip_out[4],
