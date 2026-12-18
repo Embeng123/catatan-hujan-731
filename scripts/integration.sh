@@ -91,7 +91,7 @@ static int socks_http(void) {
   if (send(fd, hello, 3, 0) != 3) { close(fd); return -1; }
   unsigned char resp[2];
   if (recv(fd, resp, 2, MSG_WAITALL) != 2 || resp[0] != 5 || resp[1] != 0) { close(fd); return -1; }
-  unsigned char req[] = {5, 1, 0, 1, 127, 0, 0, 1, 0x46, 0x50};
+  unsigned char req[] = {5, 1, 0, 1, 127, 0, 0, 1, 0x46, 0xa0};
   if (send(fd, req, 10, 0) != 10) { close(fd); return -1; }
   unsigned char rep[10];
   if (recv(fd, rep, 10, MSG_WAITALL) != 10 || rep[1] != 0) { close(fd); return -1; }
