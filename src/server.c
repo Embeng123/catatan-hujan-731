@@ -254,7 +254,7 @@ int main(int argc, char **argv) {
         int err = 0; socklen_t elen = sizeof err; getsockopt(st->fd, SOL_SOCKET, SO_ERROR, &err, &elen);
         st->connecting = 0;
         if (err) { if (retry_open(s, st, strerror(err))) continue; send_frame(s, st->id, VAY_F_OPEN_FAIL, NULL, 0); close_stream(s, st, 0); continue; } if (pf[k].revents & (POLLERR | POLLHUP)) { if (retry_open(s, st, "peer menutup saat connect")) continue; send_frame(s, st->id, VAY_F_OPEN_FAIL, NULL, 0); close_stream(s, st, 0); continue; }
-        st->open_ok_sent = 1; fprintf(stderr, "[open] id=%u target=%s OPEN_OK ", st->id, st->target); fputc(10, stderr); send_frame(s, st->id, VAY_F_OPEN_OK, NULL, 0);
+        fprintf(stderr, "[open] id=%u target=%s tersambung ", st->id, st->target); fputc(10, stderr); if (!st->open_ok_sent) { st->open_ok_sent = 1; send_frame(s, st->id, VAY_F_OPEN_OK, NULL, 0); }
       }
       if (pf[k].revents & POLLIN) {
         uint8_t buf[VAY_FRAME_DATA_MAX]; ssize_t n = recv(st->fd, buf, sizeof buf, 0);
