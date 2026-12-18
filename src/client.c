@@ -14,7 +14,7 @@
 #include <sys/socket.h>
 #include <unistd.h>
 #define MAX_STREAMS 64
-#define MAX_INFLIGHT 16
+#define MAX_INFLIGHT 32
 volatile sig_atomic_t vay_stop=0;
 typedef struct{int fd;uint32_t id;int state;uint8_t in[8192];size_t in_len;uint8_t out[65536];size_t out_len,out_off;} stream;
 typedef struct{
@@ -24,13 +24,13 @@ typedef struct{
   ikcpcb*kcp;int dns_fd,listen_fd;stream streams[MAX_STREAMS];uint32_t next_id;
   uint8_t kcp_in[65536];size_t kcp_in_len;
   uint8_t pending[262144];size_t pending_len;
-  uint8_t upq[64][VAY_WIRE_MAX];int upq_len[64],upq_head,upq_tail;
+  uint8_t upq[256][VAY_WIRE_MAX];int upq_len[256],upq_head,upq_tail;
   int inflight;uint16_t query_id;uint64_t last_poll,last_send;
 } client;
 static client*G;
 static void set_nonblock(int fd){int f=fcntl(fd,F_GETFL,0);fcntl(fd,F_SETFL,f|O_NONBLOCK);}
 static int kcp_output(const char*buf,int len,ikcpcb*kcp,void*user){
-  (void)kcp;client*c=user;int next=(c->upq_tail+1)%64;
+  (void)kcp;client*c=user;int next=(c->upq_tail+1)%256;
   if(next==c->upq_head||len>VAY_KCP_MTU)return 0;
   c->upq[c->upq_tail][0]=c->client_id>>8;c->upq[c->upq_tail][1]=c->client_id;
   memcpy(c->upq[c->upq_tail]+2,buf,len);c->upq_len[c->upq_tail]=len+2;c->upq_tail=next;return 0;
@@ -95,15 +95,15 @@ static void send_dns(client*c,const uint8_t*wire,int wlen){
 }
 static void pacer(client*c){
   uint64_t now=vay_now_ms();int active=c->upq_head!=c->upq_tail||ikcp_waitsnd(c->kcp)>0;
-  uint64_t interval=active?40:500;
+  uint64_t interval=active?5:500;
   if(c->inflight>=MAX_INFLIGHT)return;
   if(c->upq_head!=c->upq_tail){
-    while(c->upq_head!=c->upq_tail&&c->inflight<MAX_INFLIGHT){send_dns(c,c->upq[c->upq_head],c->upq_len[c->upq_head]);c->upq_head=(c->upq_head+1)%64;}
+    while(c->upq_head!=c->upq_tail&&c->inflight<MAX_INFLIGHT){send_dns(c,c->upq[c->upq_head],c->upq_len[c->upq_head]);c->upq_head=(c->upq_head+1)%256;}
     c->last_poll=now;return;
   }
   if(now-c->last_poll>=interval){uint8_t poll[2]={c->client_id>>8,c->client_id};send_dns(c,poll,2);c->last_poll=now;}
 }
-static void on_dns(client*c){
+static void on_dns_one(client*c){
   uint8_t pkt[2048];ssize_t n=recv(c->dns_fd,pkt,sizeof pkt,0);if(n<=0)return;if(c->inflight>0)c->inflight--;
   char b32[VAY_B32_MAX+8];int bl=vay_dns_parse_naptr(pkt,n,b32,sizeof b32);if(bl<0)return;
   uint8_t wire[VAY_WIRE_MAX+16];int wl=vay_b32_decode(b32,bl,wire,sizeof wire);if(wl<2)return;
@@ -111,7 +111,7 @@ static void on_dns(client*c){
   if(wl>2)ikcp_input(c->kcp,(const char*)wire+2,wl-2);
   drain_kcp(c);
 }
-static void socks_process(client*c,stream*s){
+static void on_dns(client*c){for(int i=0;i<64;i++){struct pollfd p={c->dns_fd,POLLIN,0};if(poll(&p,1,0)<=0)break;on_dns_one(c);}} static void socks_process(client*c,stream*s){
   if(s->state==1){if(s->in_len<2||s->in_len<2u+s->in[1])return;if(s->in[0]!=5){close_stream(c,s,0);return;}uint8_t r[2]={5,0};queue_out(s,r,2);s->state=2;s->in_len=0;return;}
   if(s->state==2){if(s->in_len<4)return;if(s->in[0]!=5||s->in[1]!=1){close_stream(c,s,0);return;}
     char host[256];int port=0;size_t need=0;
@@ -136,7 +136,7 @@ int vay_client_run(const char*domain,const char*resolver,const char*psk_hex,int 
   vay_random(&c->client_id,2);if(!c->client_id)c->client_id=1;vay_random(c->salt_c,8);vay_random(&c->query_id,2);c->next_id=1;
   for(int i=0;i<MAX_STREAMS;i++)c->streams[i].fd=-1;
   c->kcp=ikcp_create(c->client_id,c);if(!c->kcp){free(c);return-1;}
-  ikcp_setoutput(c->kcp,kcp_output);ikcp_setmtu(c->kcp,VAY_KCP_MTU);ikcp_nodelay(c->kcp,1,20,2,1);ikcp_wndsize(c->kcp,128,128);c->kcp->rx_minrto=200;
+  ikcp_setoutput(c->kcp,kcp_output);ikcp_setmtu(c->kcp,VAY_KCP_MTU);ikcp_nodelay(c->kcp,1,10,2,1);ikcp_wndsize(c->kcp,128,128);c->kcp->rx_minrto=200;
   uint8_t hello[VAY_HELLO_LEN];hello[0]='V';hello[1]='1';memcpy(hello+2,c->salt_c,8);hello[10]=c->client_id>>8;hello[11]=c->client_id;
   ikcp_send(c->kcp,(const char*)hello,sizeof hello);
   c->dns_fd=socket(AF_INET,SOCK_DGRAM,0);c->listen_fd=socket(AF_INET,SOCK_STREAM,0);
