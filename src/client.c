@@ -145,7 +145,7 @@ static void on_dns_one(client *c, uint64_t now) {
   uint16_t cid = ((uint16_t)wire[0] << 8) | wire[1]; if (cid != c->client_id) return;
   if (c->inflight > 0) c->inflight--;
   int type = wlen >= 3 ? wire[2] : VAY_WIRE_KCP;
-  if (type == VAY_WIRE_KCP && wlen > 3) { ikcp_input(c->kcp, (const char *)wire + 3, wlen - 3); drain_kcp(c); ikcp_flush(c->kcp); }
+  if (type == VAY_WIRE_KCP && wlen > 3) { ikcp_input(c->kcp, (const char *)wire + 3, wlen - 3); drain_kcp(c); }
   else if (type == VAY_WIRE_UDP) on_udp_down(c, wire, wlen, now);
 }
 static void on_dns(client *c, uint64_t now) { for (int i = 0; i < 64; i++) on_dns_one(c, now); }
