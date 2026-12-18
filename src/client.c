@@ -85,8 +85,8 @@ static void handle_frame(client *c, const uint8_t *f, size_t len) { if (len >= 7
   uint32_t id = ((uint32_t)f[0] << 24) | ((uint32_t)f[1] << 16) | ((uint32_t)f[2] << 8) | f[3];
   int type = f[4]; size_t plen = ((size_t)f[5] << 8) | f[6]; if (plen > len - 7) return;
   stream *s = find_stream(c, id); if (!s) return;
-  if (type == VAY_F_OPEN_OK) { s->state = 4; uint8_t r[10] = {5,0,0,1,127,0,0,1,0,0}; queue_out(s, r, 10); }
-  else if (type == VAY_F_OPEN_FAIL) { uint8_t r[10] = {5,5,0,1,0,0,0,0,0,0}; queue_out(s, r, 10); s->state = 5; }
+  if (type == VAY_F_OPEN_OK && s->state == 3) { s->state = 4; uint8_t r[10] = {5,0,0,1,127,0,0,1,0,0}; queue_out(s, r, 10); }
+  else if (type == VAY_F_OPEN_FAIL && s->state == 3) { uint8_t r[10] = {5,5,0,1,0,0,0,0,0,0}; queue_out(s, r, 10); s->state = 5; }
   else if (type == VAY_F_DATA) queue_out(s, f + 7, plen);
   else if (type == VAY_F_CLOSE) { if (s->out_len > s->out_off) s->state = 5; else close_stream(c, s, 0); }
 }
