@@ -29,8 +29,8 @@
 #define VAY_UDP_FRAG_DATA 45
 #define VAY_UDP_FRAG_MAX 32
 #define VAY_UDP_DATA_MAX (VAY_UDP_FRAG_DATA * VAY_UDP_FRAG_MAX)
-#define VAY_PACER_PPS 500
-#define VAY_PACER_BURST 64
+#define VAY_PACER_PPS 2000
+#define VAY_PACER_BURST 128
 enum { VAY_F_OPEN=1, VAY_F_DATA=2, VAY_F_CLOSE=3, VAY_F_OPEN_OK=4, VAY_F_OPEN_FAIL=5, VAY_F_UDP=6 };
 typedef struct { uint32_t hi; uint64_t bits; int init; } vay_replay;
 int vay_replay_check(vay_replay *r, uint32_t counter);
