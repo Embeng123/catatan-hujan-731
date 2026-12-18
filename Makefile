@@ -1,6 +1,6 @@
 .RECIPEPREFIX = >
 CC ?= cc
-CFLAGS ?= -O2 -Wall -Wextra -std=c11 -Isrc -Ithird_party/kcp
+CFLAGS ?= -O2 -Wall -Wextra -std=gnu11 -Isrc -Ithird_party/kcp
 KCP = third_party/kcp/ikcp.c
 .PHONY: all fetch selftest integration clean
 all: embengdns-vaydns-server embengdns-vaydns-client
