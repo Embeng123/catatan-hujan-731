@@ -120,8 +120,8 @@ static void drain_kcp(client *c) {
 static void on_udp_down(client *c, const uint8_t *wire, size_t wlen, uint64_t now) {
   if (!c->handshake || wlen < 3) return;
   uint8_t plain[VAY_UDP_HDR + VAY_UDP_FRAG_DATA]; uint32_t counter = 0;
-  int plen = vay_open(c->rx_udp_key, 1, c->client_id, wire + 3, wlen - 3, &counter, plain, sizeof plain);
-  if (plen < 0 || !vay_replay_check(&c->rx_udp_replay, counter)) return;
+  uint16_t ocid = 0; int plen = vay_open(c->rx_udp_key, 1, wire + 3, wlen - 3, &ocid, &counter, plain, sizeof plain);
+  if (plen < 0 || ocid != c->client_id || vay_replay_check(&c->rx_udp_replay, counter) < 0) return;
   uint8_t data[VAY_UDP_DATA_MAX], ip[4]; uint16_t flow = 0, port = 0;
   int dlen = vay_frag_feed(c->frags, 16, plain, plen, now, &flow, ip, &port, data, sizeof data);
   if (dlen < 0 || (dlen == 0 && plen > VAY_UDP_HDR)) return;
