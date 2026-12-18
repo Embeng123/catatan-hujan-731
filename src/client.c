@@ -20,12 +20,12 @@ typedef struct{int fd;uint32_t id;int state;uint8_t in[8192];size_t in_len;uint8
 typedef struct{
   char domain[256];struct sockaddr_in resolver;
   uint8_t key[32],tx_key[32],rx_key[32],salt_c[8],salt_s[8];
-  uint16_t client_id;uint32_t tx_counter,rx_counter;int handshake;
+  uint16_t client_id;uint64_t tx_counter,rx_counter;int handshake;
   ikcpcb*kcp;int dns_fd,listen_fd;stream streams[MAX_STREAMS];uint32_t next_id;
   uint8_t kcp_in[65536];size_t kcp_in_len;
   uint8_t pending[262144];size_t pending_len;
   uint8_t upq[64][VAY_WIRE_MAX];int upq_len[64],upq_head,upq_tail;
-  int inflight;uint64_t last_poll,last_send;
+  int inflight;uint16_t query_id;uint64_t last_poll,last_send;
 } client;
 static client*G;
 static void set_nonblock(int fd){int f=fcntl(fd,F_GETFL,0);fcntl(fd,F_SETFL,f|O_NONBLOCK);}
@@ -36,9 +36,9 @@ static int kcp_output(const char*buf,int len,ikcpcb*kcp,void*user){
   memcpy(c->upq[c->upq_tail]+2,buf,len);c->upq_len[c->upq_tail]=len+2;c->upq_tail=next;return 0;
 }
 static void send_record(client*c,const uint8_t*frame,size_t len){
-  uint8_t rec[2+6+VAY_FRAME_HDR+VAY_FRAME_DATA_MAX+16];
-  int n=vay_seal(c->tx_key,0,c->client_id,c->tx_counter++,frame,len,rec+2,sizeof rec-2);
-  if(n<0)return;rec[0]=n>>8;rec[1]=n;ikcp_send(c->kcp,(const char*)rec,n+2);
+  uint8_t rec[2+VAY_FRAME_HDR+VAY_FRAME_DATA_MAX+16];
+  int n=vay_record_seal(c->tx_key,0,c->client_id,c->tx_counter++,frame,len,rec,sizeof rec);
+  if(n<0)return;ikcp_send(c->kcp,(const char*)rec,n);
 }
 static void send_frame(client*c,uint32_t id,int type,const uint8_t*data,size_t len){
   uint8_t f[VAY_FRAME_HDR+VAY_FRAME_DATA_MAX];if(len>VAY_FRAME_DATA_MAX)len=VAY_FRAME_DATA_MAX;
@@ -76,10 +76,10 @@ static void drain_kcp(client*c){
       }
       if(c->kcp_in_len-off<2)break;
       size_t rlen=((size_t)c->kcp_in[off]<<8)|c->kcp_in[off+1];
-      if(rlen<6+7+16||rlen>6+VAY_FRAME_HDR+VAY_FRAME_DATA_MAX+16){fprintf(stderr,"[vaydns] record len tidak valid %zu\n",rlen);off=c->kcp_in_len;break;}
+      if(rlen<7+16||rlen>VAY_FRAME_HDR+VAY_FRAME_DATA_MAX+16){fprintf(stderr,"[vaydns] record len tidak valid %zu\n",rlen);off=c->kcp_in_len;break;}
       if(c->kcp_in_len-off<2+rlen)break;
-      uint16_t cid=0;uint32_t ctr=0;uint8_t plain[VAY_FRAME_HDR+VAY_FRAME_DATA_MAX];
-      int pl=vay_open(c->rx_key,1,c->kcp_in+off+2,rlen,&cid,&ctr,plain,sizeof plain);
+      uint8_t plain[VAY_FRAME_HDR+VAY_FRAME_DATA_MAX];
+      int pl=vay_record_open(c->rx_key,1,c->client_id,c->rx_counter,c->kcp_in+off+2,rlen,plain,sizeof plain);
       if(pl<0||cid!=c->client_id||ctr!=c->rx_counter){fprintf(stderr,"[vaydns] record AEAD ditolak ctr=%u harap=%u\n",ctr,c->rx_counter);off+=2+rlen;continue;}
       c->rx_counter++;handle_frame(c,plain,pl);off+=2+rlen;
     }
@@ -89,7 +89,7 @@ static void drain_kcp(client*c){
 }
 static void send_dns(client*c,const uint8_t*wire,int wlen){
   char qname[512];if(vay_qname_from_wire(wire,wlen,c->domain,qname,sizeof qname)<0)return;
-  uint8_t q[1024];uint16_t id;vay_random(&id,2);int qlen=vay_dns_query(id,qname,q,sizeof q);if(qlen<0)return;
+  uint8_t q[1024];int qlen=vay_dns_query(c->query_id++,qname,q,sizeof q);if(qlen<0)return;
   sendto(c->dns_fd,q,qlen,0,(struct sockaddr*)&c->resolver,sizeof c->resolver);
   c->inflight++;c->last_send=vay_now_ms();
 }
@@ -133,7 +133,7 @@ static int parse_resolver(const char*s,struct sockaddr_in*out){char buf[256];snp
 int vay_client_run(const char*domain,const char*resolver,const char*psk_hex,int socks_port){
   client*c=calloc(1,sizeof*c);if(!c)return-1;G=c;snprintf(c->domain,sizeof c->domain,"%s",domain);
   if(parse_resolver(resolver,&c->resolver)<0||vay_hex32(psk_hex,c->key)<0){free(c);return-1;}
-  vay_random(&c->client_id,2);if(!c->client_id)c->client_id=1;vay_random(c->salt_c,8);c->next_id=1;
+  vay_random(&c->client_id,2);if(!c->client_id)c->client_id=1;vay_random(c->salt_c,8);vay_random(&c->query_id,2);c->next_id=1;
   for(int i=0;i<MAX_STREAMS;i++)c->streams[i].fd=-1;
   c->kcp=ikcp_create(c->client_id,c);if(!c->kcp){free(c);return-1;}
   ikcp_setoutput(c->kcp,kcp_output);ikcp_setmtu(c->kcp,VAY_KCP_MTU);ikcp_nodelay(c->kcp,1,20,2,1);ikcp_wndsize(c->kcp,128,128);c->kcp->rx_minrto=200;
