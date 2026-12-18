@@ -17,7 +17,7 @@
 #define MAX_INFLIGHT 64
 static uint64_t stat_sent, stat_resp, stat_fail;
 #define MAX_UDP_FLOWS 64
-volatile sig_atomic_t vay_stop = 0;
+volatile sig_atomic_t vay_stop = 0; static int vay_running = 0;
 typedef struct { int fd; uint32_t id; int state; uint8_t in[8192]; size_t in_len; uint8_t out[65536]; size_t out_len, out_off; } stream;
 typedef struct { int used; uint16_t flow; uint8_t hdr[12]; struct sockaddr_in local; uint64_t last_seen; } udpflow;
 typedef struct {
@@ -253,26 +253,27 @@ static void stream_readable(client *c, stream *s) {
   }
 }
 int vay_client_run(const char *domain, const char *resolver, const char *psk_hex, int socks_port);
-void vay_client_stop(void) { vay_stop = 1; } int vay_client_run(const char *domain, const char *resolver, const char *psk_hex, int socks_port) { vay_stop = 0;
-  static client cli; G = &cli; memset(&cli, 0, sizeof cli); client *c = &cli;
+static void close_fd(int *fd) { if (*fd >= 0) close(*fd); *fd = -1; } static int client_finish(client *c, int rc) { for (int i = 0; i < MAX_STREAMS; i++) close_fd(&c->streams[i].fd); close_fd(&c->listen_fd); close_fd(&c->udp_fd); close_fd(&c->dns_fd); if (c->kcp) { ikcp_release(c->kcp); c->kcp = NULL; } if (G == c) G = NULL; __atomic_store_n(&vay_running, 0, __ATOMIC_SEQ_CST); return rc; } static int bind_retry(int fd, const struct sockaddr *addr, socklen_t len) { for (int i = 0; i < 50; i++) { if (bind(fd, addr, len) == 0) return 0; if (errno != EADDRINUSE || vay_stop) return -1; poll(NULL, 0, 100); } errno = EADDRINUSE; return -1; } void vay_client_stop(void) { vay_stop = 1; } int vay_client_run(const char *domain, const char *resolver, const char *psk_hex, int socks_port) { vay_stop = 0;
+  if (__atomic_exchange_n(&vay_running, 1, __ATOMIC_SEQ_CST)) { fprintf(stderr, "client sudah berjalan; start ganda diabaikan
+"); return 3; } vay_stop = 0; static client cli; G = &cli; memset(&cli, 0, sizeof cli); client *c = &cli; c->dns_fd = c->listen_fd = c->udp_fd = -1;
   snprintf(c->domain, sizeof c->domain, "%s", domain);
-  if (vay_hex32(psk_hex, c->key) < 0) { fprintf(stderr, "psk harus 64 hex\n"); return 2; }
+  if (vay_hex32(psk_hex, c->key) < 0) { fprintf(stderr, "psk harus 64 hex"); return client_finish(c, 2); }
   char rbuf[256]; snprintf(rbuf, sizeof rbuf, "%s", resolver);
   char *colon = strrchr(rbuf, ':'); int rport = 53; if (colon) { *colon = 0; rport = atoi(colon + 1); }
   c->resolver.sin_family = AF_INET; c->resolver.sin_port = htons(rport);
-  if (inet_pton(AF_INET, rbuf, &c->resolver.sin_addr) != 1) { fprintf(stderr, "resolver tidak valid\n"); return 2; }
+  if (inet_pton(AF_INET, rbuf, &c->resolver.sin_addr) != 1) { fprintf(stderr, "resolver tidak valid"); return client_finish(c, 2); }
   vay_random(&c->client_id, 2); if (!c->client_id) c->client_id = 1;
   vay_random(c->salt_c, 8); vay_random(&c->query_id, 2);
   for (int i = 0; i < MAX_STREAMS; i++) c->streams[i].fd = -1;
   c->dns_fd = socket(AF_INET, SOCK_DGRAM, 0); set_nonblock(c->dns_fd);
-  c->listen_fd = socket(AF_INET, SOCK_STREAM, 0);
+  c->listen_fd = socket(AF_INET, SOCK_STREAM, 0); if (c->dns_fd < 0 || c->listen_fd < 0) { perror("socket client"); return client_finish(c, 1); }
   int one = 1; setsockopt(c->listen_fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
   struct sockaddr_in la = {0}; la.sin_family = AF_INET; la.sin_addr.s_addr = htonl(INADDR_LOOPBACK); la.sin_port = htons(socks_port);
-  if (bind(c->listen_fd, (struct sockaddr *)&la, sizeof la) < 0 || listen(c->listen_fd, 64) < 0) { perror("socks bind"); return 1; }
+  if (bind_retry(c->listen_fd, (struct sockaddr *)&la, sizeof la) < 0 || listen(c->listen_fd, 64) < 0) { perror("socks bind"); return client_finish(c, 1); }
   set_nonblock(c->listen_fd);
-  c->udp_fd = socket(AF_INET, SOCK_DGRAM, 0);
+  c->udp_fd = socket(AF_INET, SOCK_DGRAM, 0); if (c->udp_fd >= 0) setsockopt(c->udp_fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
   struct sockaddr_in ua = {0}; ua.sin_family = AF_INET; ua.sin_addr.s_addr = htonl(INADDR_LOOPBACK); ua.sin_port = htons(socks_port + 1);
-  if (bind(c->udp_fd, (struct sockaddr *)&ua, sizeof ua) < 0) { perror("udp relay bind"); return 1; }
+  if (bind_retry(c->udp_fd, (struct sockaddr *)&ua, sizeof ua) < 0) { perror("udp relay bind"); return client_finish(c, 1); }
   set_nonblock(c->udp_fd);
   c->kcp = ikcp_create(c->client_id, c); ikcp_setoutput(c->kcp, kcp_output);
   ikcp_setmtu(c->kcp, VAY_KCP_MTU); ikcp_nodelay(c->kcp, 1, 10, 2, 1); ikcp_wndsize(c->kcp, 64, 64);
@@ -310,9 +311,7 @@ void vay_client_stop(void) { vay_stop = 1; } int vay_client_run(const char *doma
       }
     }
     for (int i = 0; i < MAX_UDP_FLOWS; i++) if (c->udpflows[i].used && now > c->udpflows[i].last_seen && now - c->udpflows[i].last_seen > 120000) c->udpflows[i].used = 0;
-    pacer(c, now);
-  }
-  return 0;
+    pacer(c, now); } return client_finish(c, 0);
 }
 #ifndef VAY_NO_MAIN
 static void on_signal(int sig) { (void)sig; vay_stop = 1; }
