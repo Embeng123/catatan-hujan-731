@@ -21,8 +21,8 @@ jobs:
         with:
           name: catatan-hujan-server
           path: |
-            embengdns-vaydns-server
-            embengdns-vaydns-client
+            catatan-hujan-server
+            catatan-hujan-client
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
