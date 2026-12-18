@@ -42,7 +42,7 @@ static int queue_up(client *c, const uint8_t *wire, int len, int is_kcp) {
   c->upq_tail = (c->upq_tail + 1) % 256; return 0;
 }
 static int kcp_output(const char *buf, int len, ikcpcb *kcp, void *user) {
-  (void)kcp; client *c = user; if (len > VAY_KCP_MTU) return 0;
+  (void)kcp; client *c = user; fprintf(stderr, "[kcp] client output len=%d", len); fputc(10, stderr); if (len > VAY_KCP_MTU) return 0;
   uint8_t wire[VAY_WIRE_MAX]; wire[0] = c->client_id >> 8; wire[1] = c->client_id; wire[2] = VAY_WIRE_KCP;
   memcpy(wire + 3, buf, len); queue_up(c, wire, len + 3, 1); return 0;
 }
@@ -183,7 +183,7 @@ static void on_udp_relay(client *c, uint64_t now) {
     }
   }
 }
-static void send_dns(client *c, const uint8_t *wire, size_t wlen, uint64_t now) {
+static void send_dns(client *c, const uint8_t *wire, size_t wlen, uint64_t now) { if (wlen > 3) { fprintf(stderr, "[query] client wlen=%zu type=%d inflight=%d", wlen, wire[2], c->inflight); fputc(10, stderr); }
   char qname[512];
   if (vay_qname_from_wire(wire, wlen, c->domain, qname, sizeof qname) < 0) return;
   uint8_t pkt[2048]; int n = vay_dns_query(c->query_id++, qname, pkt, sizeof pkt);
