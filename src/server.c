@@ -114,7 +114,7 @@ static void on_query(void){
   uint8_t q[2048];struct sockaddr_storage from;socklen_t fl=sizeof from;
   ssize_t n=recvfrom(G->dns_fd,q,sizeof q,0,(struct sockaddr*)&from,&fl);
   if(n<12)return;
-  char qname[1024];int qtype=0;size_t qend=0;
+  char qname[1024];uint16_t qtype=0;size_t qend=0;
   if(vay_dns_parse_question(q,n,qname,sizeof qname,&qtype,&qend)<0)return;
   if(qtype!=VAY_QTYPE_NAPTR)return;
   uint8_t wire[VAY_WIRE_MAX+64];int wl=vay_wire_from_qname(qname,G->domain,wire,sizeof wire);
@@ -122,7 +122,7 @@ static void on_query(void){
   uint16_t cid=((uint16_t)wire[0]<<8)|wire[1];
   uint32_t ctr=((uint32_t)wire[2]<<24)|((uint32_t)wire[3]<<16)|((uint32_t)wire[4]<<8)|wire[5];
   session*s=get_session(cid);if(!s)return;
-  uint8_t plain[VAY_KCP_MTU];int pl=vay_open(G->key,0,wire,wl,plain,sizeof plain);
+  uint8_t plain[VAY_KCP_MTU];int pl=vay_open(G->key,0,wire,wl,&cid,&ctr,plain,sizeof plain);
   if(pl<0){fprintf(stderr,"[vaydns] tolak auth client_id=%u len=%d\n",cid,wl);return;}
   if(vay_replay_check(&s->replay,ctr)<0)return;
   s->last_seen=vay_now_ms();
@@ -133,7 +133,7 @@ static void on_query(void){
   else dl=vay_seal(G->key,1,cid,s->counter++,NULL,0,down,sizeof down);
   if(dl<0)return;
   char b32[VAY_B32_MAX+8];int bl=vay_b32_encode(down,dl,b32,sizeof b32);if(bl<0)return;
-  uint8_t resp[2048];int rl=vay_dns_make_naptr_response(q,n,qend,b32,resp,sizeof resp);
+  uint8_t resp[2048];int rl=vay_dns_naptr_response(q,n,qend,b32,resp,sizeof resp);
   if(rl>0)sendto(G->dns_fd,resp,rl,0,(struct sockaddr*)&from,fl);
 }
 static void on_sig(int s){(void)s;stop_flag=1;}
