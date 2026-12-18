@@ -154,8 +154,8 @@ static void send_udp_down(session *s, uint16_t flow, const uint8_t ip[4], uint16
 static void on_udp_wire(session *s, const uint8_t *wire, size_t wlen, uint64_t now) {
   if (!s->handshake || wlen < 3) return;
   uint8_t plain[VAY_UDP_HDR + VAY_UDP_FRAG_DATA]; uint32_t counter = 0;
-  int plen = vay_open(s->rx_udp_key, 0, s->client_id, wire + 3, wlen - 3, &counter, plain, sizeof plain);
-  if (plen < 0 || !vay_replay_check(&s->rx_udp_replay, counter)) return;
+  uint16_t ocid = 0; int plen = vay_open(s->rx_udp_key, 0, wire + 3, wlen - 3, &ocid, &counter, plain, sizeof plain);
+  if (plen < 0 || ocid != s->client_id || vay_replay_check(&s->rx_udp_replay, counter) < 0) return;
   uint8_t data[VAY_UDP_DATA_MAX], ip[4]; uint16_t flow = 0, port = 0;
   int dlen = vay_frag_feed(s->frags, 16, plain, plen, now, &flow, ip, &port, data, sizeof data);
   if (dlen < 0) return;
