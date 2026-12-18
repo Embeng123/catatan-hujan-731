@@ -14,7 +14,8 @@
 #include <sys/socket.h>
 #include <unistd.h>
 #define MAX_STREAMS 64
-#define MAX_INFLIGHT 64static uint64_t stat_sent, stat_resp, stat_fail;
+#define MAX_INFLIGHT 64
+static uint64_t stat_sent, stat_resp, stat_fail;
 #define MAX_UDP_FLOWS 64
 volatile sig_atomic_t vay_stop = 0;
 typedef struct { int fd; uint32_t id; int state; uint8_t in[8192]; size_t in_len; uint8_t out[65536]; size_t out_len, out_off; } stream;
