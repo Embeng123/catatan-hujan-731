@@ -80,7 +80,7 @@ static void drain_kcp(client*c){
       if(c->kcp_in_len-off<2+rlen)break;
       uint8_t plain[VAY_FRAME_HDR+VAY_FRAME_DATA_MAX];
       int pl=vay_record_open(c->rx_key,1,c->client_id,c->rx_counter,c->kcp_in+off+2,rlen,plain,sizeof plain);
-      if(pl<0||cid!=c->client_id||ctr!=c->rx_counter){fprintf(stderr,"[vaydns] record AEAD ditolak ctr=%u harap=%u\n",ctr,c->rx_counter);off+=2+rlen;continue;}
+      if(pl<0){fprintf(stderr,"[vaydns] record AEAD ditolak harap=%llu\n",(unsigned long long)c->rx_counter);off+=2+rlen;continue;}
       c->rx_counter++;handle_frame(c,plain,pl);off+=2+rlen;
     }
     memmove(c->kcp_in,c->kcp_in+off,c->kcp_in_len-off);c->kcp_in_len-=off;
