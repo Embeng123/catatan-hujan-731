@@ -59,7 +59,7 @@ static void close_stream(session *s, stream *st, int notify) { if (st->fd < 0) r
 static void queue_out(stream *st, const uint8_t *data, size_t len) {
   if (st->out_off) { memmove(st->out, st->out + st->out_off, st->out_len - st->out_off); st->out_len -= st->out_off; st->out_off = 0; }
   if (len > sizeof st->out - st->out_len) len = sizeof st->out - st->out_len;
-  memcpy(st->out + st->out_len, data, len); st->out_len += len;
+  memcpy(st->out + st->out_len, data, len); st->out_len += len; fprintf(stderr, "[stream] queue id=%u len=%zu out=%zu", st->id, len, st->out_len); fputc(10, stderr);
 }
 static int connect_target(const char *target) {
   char buf[300]; snprintf(buf, sizeof buf, "%s", target); char *colon = strrchr(buf, ':'); if (!colon) return -1; *colon = 0;
@@ -192,7 +192,7 @@ static void on_query_one(void) {
   if (type == VAY_WIRE_KCP && wlen > 3) { ikcp_input(s->kcp, (const char *)wire + 3, wlen - 3); drain_kcp(s); static uint64_t last_stat; if (now - last_stat > 5000) { last_stat = now; fprintf(stderr, "[stat] server downq=%d waitsnd=%d hs=%d", (s->downq_tail - s->downq_head + 256) % 256, ikcp_waitsnd(s->kcp), s->handshake); fputc(10, stderr); } }
   else if (type == VAY_WIRE_UDP) on_udp_wire(s, wire, wlen, now);
   ikcp_update(s->kcp, (IUINT32)now);
-  ikcp_flush(s->kcp); uint8_t down[VAY_WIRE_MAX]; int dlen; static uint64_t last_stat2; if (now - last_stat2 > 5000) { last_stat2 = now; fprintf(stderr, "[stat] serverpoll wlen=%d downq=%d waitsnd=%d kcpin=%zu txctr=%llu", wlen, (s->downq_tail - s->downq_head + 256) % 256, ikcp_waitsnd(s->kcp), s->kcp_in_len, (unsigned long long)s->tx_counter); fputc(10, stderr); }
+  ikcp_flush(s->kcp); uint8_t down[VAY_WIRE_MAX]; int dlen; static uint64_t last_stat2; if (now - last_stat2 > 5000) { last_stat2 = now; fprintf(stderr, "[stat] serverpoll wlen=%d downq=%d waitsnd=%d kcpin=%zu txctr=%llu cid=%u hs=%d", wlen, (s->downq_tail - s->downq_head + 256) % 256, ikcp_waitsnd(s->kcp), s->kcp_in_len, (unsigned long long)s->tx_counter, s->client_id, s->handshake); fputc(10, stderr); }
   if (s->downq_head != s->downq_tail) {
     dlen = s->downq_len[s->downq_head]; memcpy(down, s->downq[s->downq_head], dlen);
     s->downq_head = (s->downq_head + 1) % 256;
