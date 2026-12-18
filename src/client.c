@@ -14,7 +14,7 @@
 #include <sys/socket.h>
 #include <unistd.h>
 #define MAX_STREAMS 64
-#define MAX_INFLIGHT 32
+#define MAX_INFLIGHT 16
 #define MAX_UDP_FLOWS 64
 volatile sig_atomic_t vay_stop = 0;
 typedef struct { int fd; uint32_t id; int state; uint8_t in[8192]; size_t in_len; uint8_t out[65536]; size_t out_len, out_off; } stream;
@@ -190,7 +190,7 @@ static void send_dns(client *c, const uint8_t *wire, size_t wlen, uint64_t now) 
   if (n > 0 && sendto(c->dns_fd, pkt, n, 0, (struct sockaddr *)&c->resolver, sizeof c->resolver) > 0) { c->inflight++; c->last_send = now; }
 }
 static void pacer(client *c, uint64_t now) {
-  if (((c->upq_tail - c->upq_head + 256) % 256) < 128) ikcp_update(c->kcp, (IUINT32)now);
+  ikcp_update(c->kcp, (IUINT32)now);
   while (c->upq_head != c->upq_tail && c->inflight < MAX_INFLIGHT && pacer_take(c, now)) {
     send_dns(c, c->upq[c->upq_head], c->upq_len[c->upq_head], now);
     c->upq_head = (c->upq_head + 1) % 256;
@@ -202,7 +202,7 @@ static void pacer(client *c, uint64_t now) {
     uint8_t poll_wire[3] = {c->client_id >> 8, c->client_id, VAY_WIRE_KCP};
     send_dns(c, poll_wire, 3, now);
   }
-  if (c->inflight > 0 && now - c->last_send > 3000) c->inflight = 0;
+  if (c->inflight > 0 && now - c->last_send > 500) c->inflight = 0;
 }
 static void accept_stream(client *c) {
   int fd = accept(c->listen_fd, NULL, NULL); if (fd < 0) return; set_nonblock(fd);
