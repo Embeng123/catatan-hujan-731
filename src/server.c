@@ -23,12 +23,12 @@ struct session{
   uint8_t salt_c[8],salt_s[8],tx_key[32],rx_key[32];ikcpcb*kcp;
   uint64_t last_seen;stream streams[MAX_STREAMS];
   uint8_t kcp_in[65536];size_t kcp_in_len;
-  uint8_t downq[64][VAY_WIRE_MAX];int downq_len[64],downq_head,downq_tail;
+  uint8_t downq[256][VAY_WIRE_MAX];int downq_len[256],downq_head,downq_tail;
 };
 typedef struct{char domain[256];uint8_t key[32];int dns_fd;session sessions[MAX_SESSIONS];} server;
 static server*G;
 static void set_nonblock(int fd){int f=fcntl(fd,F_GETFL,0);fcntl(fd,F_SETFL,f|O_NONBLOCK);}
-static int kcp_output(const char*buf,int len,ikcpcb*kcp,void*user){(void)kcp;session*s=user;int next=(s->downq_tail+1)%64;if(next==s->downq_head||len>VAY_KCP_MTU)return 0;s->downq[s->downq_tail][0]=s->client_id>>8;s->downq[s->downq_tail][1]=s->client_id;memcpy(s->downq[s->downq_tail]+2,buf,len);s->downq_len[s->downq_tail]=len+2;s->downq_tail=next;return 0;}
+static int kcp_output(const char*buf,int len,ikcpcb*kcp,void*user){(void)kcp;session*s=user;int next=(s->downq_tail+1)%256;if(next==s->downq_head||len>VAY_KCP_MTU)return 0;s->downq[s->downq_tail][0]=s->client_id>>8;s->downq[s->downq_tail][1]=s->client_id;memcpy(s->downq[s->downq_tail]+2,buf,len);s->downq_len[s->downq_tail]=len+2;s->downq_tail=next;return 0;}
 static void send_frame(session*s,uint32_t id,int type,const uint8_t*data,size_t len){
   if(!s->handshake)return;
   uint8_t f[VAY_FRAME_HDR+VAY_FRAME_DATA_MAX];if(len>VAY_FRAME_DATA_MAX)len=VAY_FRAME_DATA_MAX;
@@ -70,9 +70,9 @@ static void drain_kcp(session*s){
     memmove(s->kcp_in,s->kcp_in+off,s->kcp_in_len-off);s->kcp_in_len-=off;if(s->kcp_in_len>=sizeof s->kcp_in)s->kcp_in_len=0;
   }
 }
-static session*get_session(uint16_t cid){session*empty=NULL;for(int i=0;i<MAX_SESSIONS;i++){if(G->sessions[i].used&&G->sessions[i].client_id==cid)return &G->sessions[i];if(!G->sessions[i].used&&!empty)empty=&G->sessions[i];}if(!empty)return NULL;memset(empty,0,sizeof*empty);empty->used=1;empty->client_id=cid;empty->last_seen=vay_now_ms();for(int i=0;i<MAX_STREAMS;i++)empty->streams[i].fd=-1;empty->kcp=ikcp_create(cid,empty);if(!empty->kcp){empty->used=0;return NULL;}ikcp_setoutput(empty->kcp,kcp_output);ikcp_setmtu(empty->kcp,VAY_KCP_MTU);ikcp_nodelay(empty->kcp,1,20,2,1);ikcp_wndsize(empty->kcp,128,128);empty->kcp->rx_minrto=200;fprintf(stderr,"[vaydns] sesi baru client_id=%u\n",cid);return empty;}
+static session*get_session(uint16_t cid){session*empty=NULL;for(int i=0;i<MAX_SESSIONS;i++){if(G->sessions[i].used&&G->sessions[i].client_id==cid)return &G->sessions[i];if(!G->sessions[i].used&&!empty)empty=&G->sessions[i];}if(!empty)return NULL;memset(empty,0,sizeof*empty);empty->used=1;empty->client_id=cid;empty->last_seen=vay_now_ms();for(int i=0;i<MAX_STREAMS;i++)empty->streams[i].fd=-1;empty->kcp=ikcp_create(cid,empty);if(!empty->kcp){empty->used=0;return NULL;}ikcp_setoutput(empty->kcp,kcp_output);ikcp_setmtu(empty->kcp,VAY_KCP_MTU);ikcp_nodelay(empty->kcp,1,10,2,1);ikcp_wndsize(empty->kcp,128,128);empty->kcp->rx_minrto=200;fprintf(stderr,"[vaydns] sesi baru client_id=%u\n",cid);return empty;}
 static void free_session(session*s){for(int i=0;i<MAX_STREAMS;i++)if(s->streams[i].fd>=0)close(s->streams[i].fd);if(s->kcp)ikcp_release(s->kcp);memset(s,0,sizeof*s);}
-static void on_query(void){
+static void on_query_one(void){
   uint8_t q[2048];struct sockaddr_storage from;socklen_t fl=sizeof from;
   ssize_t n=recvfrom(G->dns_fd,q,sizeof q,0,(struct sockaddr*)&from,&fl);if(n<12)return;
   char qname[1024];uint16_t qtype=0;size_t qend=0;
@@ -83,13 +83,13 @@ static void on_query(void){
   if(wl>2)ikcp_input(s->kcp,(const char*)wire+2,wl-2);
   ikcp_update(s->kcp,(IUINT32)vay_now_ms());drain_kcp(s);
   uint8_t down[VAY_WIRE_MAX];int dl;
-  if(s->downq_head!=s->downq_tail){dl=s->downq_len[s->downq_head];memcpy(down,s->downq[s->downq_head],dl);s->downq_head=(s->downq_head+1)%64;}
+  if(s->downq_head!=s->downq_tail){dl=s->downq_len[s->downq_head];memcpy(down,s->downq[s->downq_head],dl);s->downq_head=(s->downq_head+1)%256;}
   else{down[0]=cid>>8;down[1]=cid;dl=2;}
   char b32[VAY_B32_MAX+8];int bl=vay_b32_encode(down,dl,b32,sizeof b32);if(bl<0)return;
   uint8_t resp[2048];int rl=vay_dns_naptr_response(q,n,qend,b32,resp,sizeof resp);
   if(rl>0)sendto(G->dns_fd,resp,rl,0,(struct sockaddr*)&from,fl);
 }
-static void on_sig(int s){(void)s;stop_flag=1;}
+static void on_query(void){for(int i=0;i<64;i++){struct pollfd p={G->dns_fd,POLLIN,0};if(poll(&p,1,0)<=0)break;on_query_one();}} static void on_sig(int s){(void)s;stop_flag=1;}
 int main(int argc,char**argv){
   const char*domain=NULL,*psk=getenv("VAYDNS_PSK"),*bind_addr="0.0.0.0";int port=5353;
   for(int i=1;i<argc;i++){if(!strcmp(argv[i],"--domain")&&i+1<argc)domain=argv[++i];else if(!strcmp(argv[i],"--psk")&&i+1<argc)psk=argv[++i];else if(!strcmp(argv[i],"--port")&&i+1<argc)port=atoi(argv[++i]);else if(!strcmp(argv[i],"--bind")&&i+1<argc)bind_addr=argv[++i];}
@@ -109,7 +109,7 @@ int main(int argc,char**argv){
     for(int i=0;i<np;i++){if(!pf[i].revents)continue;if(si[i]<0){on_query();continue;}
       session*s=&sv->sessions[si[i]];stream*st=&s->streams[ti[i]];if(st->fd<0)continue;
       if(st->connecting&&(pf[i].revents&(POLLOUT|POLLERR|POLLHUP))){int err=0;socklen_t el=sizeof err;getsockopt(st->fd,SOL_SOCKET,SO_ERROR,&err,&el);st->connecting=0;if(err){send_frame(s,st->id,VAY_F_OPEN_FAIL,NULL,0);close_stream(s,st,0);continue;}send_frame(s,st->id,VAY_F_OPEN_OK,NULL,0);}
-      if(st->fd>=0&&!st->connecting&&(pf[i].revents&POLLIN)){uint8_t buf[VAY_FRAME_DATA_MAX];ssize_t n=recv(st->fd,buf,sizeof buf,0);if(n>0&&ikcp_waitsnd(s->kcp)<=256)send_frame(s,st->id,VAY_F_DATA,buf,n);else if(n==0)close_stream(s,st,1);else if(n<0&&errno!=EAGAIN)close_stream(s,st,1);}
+      if(st->fd>=0&&!st->connecting&&(pf[i].revents&POLLIN)&&ikcp_waitsnd(s->kcp)<=128){uint8_t buf[VAY_FRAME_DATA_MAX];ssize_t n=recv(st->fd,buf,sizeof buf,0);if(n>0)send_frame(s,st->id,VAY_F_DATA,buf,n);else if(n==0)close_stream(s,st,1);else if(n<0&&errno!=EAGAIN)close_stream(s,st,1);}
       if(st->fd>=0&&(pf[i].revents&POLLOUT)&&st->out_len>st->out_off){ssize_t n=send(st->fd,st->out+st->out_off,st->out_len-st->out_off,0);if(n>0){st->out_off+=n;if(st->out_off>=st->out_len)st->out_len=st->out_off=0;}else if(n<0&&errno!=EAGAIN)close_stream(s,st,1);}}
     uint64_t now=vay_now_ms();
     for(int i=0;i<MAX_SESSIONS;i++)if(sv->sessions[i].used){session*s=&sv->sessions[i];if(now-s->last_seen>180000){free_session(s);continue;}ikcp_update(s->kcp,(IUINT32)now);drain_kcp(s);}
