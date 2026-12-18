@@ -3,6 +3,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <time.h>
 #ifdef __ANDROID__
 #include <sys/random.h>
@@ -112,13 +113,14 @@ static void poly_tag(poly*p,uint8_t tag[16]){
   uint32_t f[4]; f[0]=(uint32_t)(h[0]|(h[1]<<26)); f[1]=(uint32_t)((h[1]>>6)|(h[2]<<20)); f[2]=(uint32_t)((h[2]>>12)|(h[3]<<14)); f[3]=(uint32_t)((h[3]>>18)|(h[4]<<8));
   uint64_t acc=0; for(int i=0;i<4;i++){acc+=f[i]+p->pad[i];st32(tag+4*i,(uint32_t)acc);acc>>=32;}
 }
+static void poly_padded(poly *p,const uint8_t *data,size_t len){while(len>=16){poly_block(p,data,16);data+=16;len-=16;}if(len){uint8_t t[16]={0};memcpy(t,data,len);poly_block(p,t,16);}}
 static void aead_tag(const uint8_t key[32],const uint8_t nonce[12],const uint8_t*aad,size_t alen,const uint8_t*ct,size_t clen,uint8_t tag[16]){
   uint8_t block[64],lens[16]={0}; chacha_block(key,nonce,0,block);
   poly p; poly_init(&p,block);
-  poly_update(&p,aad,alen);
+  poly_padded(&p,aad,alen);
   if(alen%16){/* padding sudah 0x01 di poly_update: untuk AEAD harus nol.
    * AAD kita selalu 6 byte; tangani khusus di bawah. */}
-  poly_update(&p,ct,clen);
+  poly_padded(&p,ct,clen);
   st32(lens,(uint32_t)alen); st32(lens+8,(uint32_t)clen); poly_block(&p,lens,16);
   poly_tag(&p,tag);
 }
