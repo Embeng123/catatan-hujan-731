@@ -1,0 +1,40 @@
+name: Build EmbengDNS VayDNS
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Ambil KCP ikcp matang
+        run: sh scripts/fetch-kcp.sh
+      - name: Selftest
+        run: make selftest
+      - name: Build server dan client C
+        run: make all
+      - name: Integrasi loopback SOCKS NAPTR
+        run: make integration
+      - name: Upload server
+        uses: actions/upload-artifact@v4
+        with:
+          name: embengdns-vaydns-server
+          path: |
+            embengdns-vaydns-server
+            embengdns-vaydns-client
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Android SDK NDK CMake
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-34" "build-tools;34.0.0" "ndk;26.1.10909125" "cmake;3.22.1"
+      - name: Build APK
+        run: gradle assembleDebug --no-daemon --stacktrace
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: embengdns-vaydns-apk
+          path: build/outputs/apk/debug/*.apk
