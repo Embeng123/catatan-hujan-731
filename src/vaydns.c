@@ -61,7 +61,7 @@ void vay_random(void *buf, size_t len) {
 /* ChaCha20-Poly1305 RFC 8439. */
 static uint32_t ld32(const uint8_t *p){return (uint32_t)p[0]|((uint32_t)p[1]<<8)|((uint32_t)p[2]<<16)|((uint32_t)p[3]<<24);}
 
-static void chacha_xor(const uint8_t key[32],const uint8_t nonce[12],uint32_t ctr,const uint8_t *in,uint8_t *out,size_t len); void vay_derive_session_key(const uint8_t psk[32],const uint8_t salt_c[8],const uint8_t salt_s[8],int dir,uint8_t out[32]){
+static void chacha_xor(const uint8_t key[32],const uint8_t nonce[12],uint32_t ctr,const uint8_t *in,uint8_t *out,size_t len); static void vay_derive_old_unused(const uint8_t psk[32],const uint8_t salt_c[8],const uint8_t salt_s[8],int dir,uint8_t out[32]){
   uint8_t in[64]={0},nonce[12]={0};
   memcpy(in,"embeng-vaydns-v2-session",24); memcpy(in+24,salt_c,8); memcpy(in+32,salt_s,8); in[40]=(uint8_t)dir;
   memcpy(nonce,salt_c,4); memcpy(nonce+4,salt_s,4); nonce[8]=(uint8_t)dir; nonce[9]='V'; nonce[10]='2';
@@ -205,9 +205,9 @@ int vay_dns_naptr_response(const uint8_t *query, size_t qlen, size_t qend,
   size_t rdlen=2+2+1+1+1+6+bl+1+1;
   if(o+10+rdlen>cap||6+bl+1>255) return -1;
   out[o++]=0xc0; out[o++]=0x0c; out[o++]=0; out[o++]=VAY_QTYPE_NAPTR;
-  out[o++]=0; out[o++]=1; out[o++]=out[o++]=0;out[o++]=0;out[o++]=0;
+  out[o++]=0; out[o++]=1; out[o++]=0;out[o++]=0;out[o++]=0;out[o++]=0;
   out[o++]=(uint8_t)(rdlen>>8); out[o++]=(uint8_t)rdlen;
-  out[o++]=out[o++]=0;out[o++]=0;out[o++]=0;
+  out[o++]=0;out[o++]=0;out[o++]=0;out[o++]=0;
   out[o++]=0; out[o++]=0;
   out[o++]=(uint8_t)(6+bl+1); memcpy(out+o,"!^.*$!",6); o+=6;
   memcpy(out+o,b32,bl); o+=bl; out[o++]='!'; out[o++]=0;
@@ -239,7 +239,7 @@ int vay_qname_from_wire(const uint8_t *wire, size_t wlen, const char *domain,
                         char *out, size_t cap){
   char b32[VAY_B32_MAX+1]; int n=vay_b32_encode(wire,wlen,b32,sizeof b32); if(n<0) return -1;
   size_t o=0; int pos=0;
-  while(pos<n){ int chunk=n-pos>62?62:n-pos;
+  while(pos<n){ int chunk=n-pos>63?63:n-pos;
     if(o+(size_t)chunk+1>=cap) return -1;
     memcpy(out+o,b32+pos,chunk); o+=chunk; pos+=chunk; out[o++]='.'; }
   size_t dl=strlen(domain); if(o+dl>=cap) return -1;
@@ -253,4 +253,47 @@ int vay_wire_from_qname(const char *qname, const char *domain,
   char b32[VAY_B32_MAX+1]; size_t o=0;
   for(size_t i=0;i<ql-dl-1;i++){ if(qname[i]=='.') continue; if(o>=sizeof b32-1) return -1; b32[o++]=qname[i]; }
   b32[o]=0; return vay_b32_decode(b32,o,out,cap);
+}
+
+/* SHA256 + HMAC + HKDF untuk subkunci c2s/s2c. */
+typedef struct{uint32_t h[8];uint64_t len;uint8_t buf[64];size_t n;} sha256_ctx;
+static uint32_t rotr32(uint32_t x,int n){return (x>>n)|(x<<(32-n));}
+static void sha256_block(sha256_ctx*s,const uint8_t*p){
+  static const uint32_t K[64]={0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,0x06ca6351,0x14292967,0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2};
+  uint32_t w[64];for(int i=0;i<16;i++)w[i]=((uint32_t)p[i*4]<<24)|((uint32_t)p[i*4+1]<<16)|((uint32_t)p[i*4+2]<<8)|p[i*4+3];
+  for(int i=16;i<64;i++){uint32_t s0=rotr32(w[i-15],7)^rotr32(w[i-15],18)^(w[i-15]>>3);uint32_t s1=rotr32(w[i-2],17)^rotr32(w[i-2],19)^(w[i-2]>>10);w[i]=w[i-16]+s0+w[i-7]+s1;}
+  uint32_t a=s->h[0],b=s->h[1],c=s->h[2],d=s->h[3],e=s->h[4],f=s->h[5],g=s->h[6],h=s->h[7];
+  for(int i=0;i<64;i++){uint32_t S1=rotr32(e,6)^rotr32(e,11)^rotr32(e,25);uint32_t ch=(e&f)^((~e)&g);uint32_t t1=h+S1+ch+K[i]+w[i];uint32_t S0=rotr32(a,2)^rotr32(a,13)^rotr32(a,22);uint32_t mj=(a&b)^(a&c)^(b&c);uint32_t t2=S0+mj;h=g;g=f;f=e;e=d+t1;d=c;c=b;b=a;a=t1+t2;}
+  s->h[0]+=a;s->h[1]+=b;s->h[2]+=c;s->h[3]+=d;s->h[4]+=e;s->h[5]+=f;s->h[6]+=g;s->h[7]+=h;
+}
+static void sha256_init(sha256_ctx*s){memcpy(s->h,(uint32_t[]){0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19},32);s->len=0;s->n=0;}
+static void sha256_update(sha256_ctx*s,const uint8_t*data,size_t len){s->len+=len;while(len){size_t take=64-s->n;if(take>len)take=len;memcpy(s->buf+s->n,data,take);s->n+=take;data+=take;len-=take;if(s->n==64){sha256_block(s,s->buf);s->n=0;}}}
+static void sha256_final(sha256_ctx*s,uint8_t out[32]){uint64_t bits=s->len*8;uint8_t pad=0x80;sha256_update(s,&pad,1);pad=0;while(s->n!=56)sha256_update(s,&pad,1);uint8_t lb[8];for(int i=0;i<8;i++)lb[i]=(uint8_t)(bits>>(56-8*i));s->len-=8;sha256_update(s,lb,8);for(int i=0;i<8;i++){out[i*4]=s->h[i]>>24;out[i*4+1]=s->h[i]>>16;out[i*4+2]=s->h[i]>>8;out[i*4+3]=s->h[i];}}
+static void hmac_sha256(const uint8_t*key,size_t klen,const uint8_t*data,size_t dlen,uint8_t out[32]){
+  uint8_t k[64]={0},ipad[64],opad[64],inner[32];
+  if(klen>64){sha256_ctx s;sha256_init(&s);sha256_update(&s,key,klen);sha256_final(&s,k);}else memcpy(k,key,klen);
+  for(int i=0;i<64;i++){ipad[i]=k[i]^0x36;opad[i]=k[i]^0x5c;}
+  sha256_ctx s;sha256_init(&s);sha256_update(&s,ipad,64);sha256_update(&s,data,dlen);sha256_final(&s,inner);
+  sha256_init(&s);sha256_update(&s,opad,64);sha256_update(&s,inner,32);sha256_final(&s,out);
+}
+void vay_derive_session_key(const uint8_t psk[32],const uint8_t salt_c[8],const uint8_t salt_s[8],int dir,uint8_t out[32]){
+  uint8_t salt[16],prk[32],info[64];memcpy(salt,salt_c,8);memcpy(salt+8,salt_s,8);
+  hmac_sha256(salt,16,psk,32,prk);
+  const char*label=dir?"embeng-vaydns-v3 s2c":"embeng-vaydns-v3 c2s";size_t il=strlen(label);
+  memcpy(info,label,il);info[il]=1;
+  hmac_sha256(prk,32,info,il+1,out);
+}
+static void record_nonce(int dir,uint16_t cid,uint64_t ctr,uint8_t nonce[12]){nonce[0]=(uint8_t)dir;for(int i=0;i<8;i++)nonce[1+i]=(uint8_t)(ctr>>(56-8*i));nonce[9]=cid>>8;nonce[10]=cid;nonce[11]='V';}
+int vay_record_seal(const uint8_t key[32],int dir,uint16_t cid,uint64_t ctr,const uint8_t*plain,size_t plen,uint8_t*out,size_t cap){
+  if(cap<2+plen+16||plen+16>65535)return-1;uint8_t nonce[12],aad[5];record_nonce(dir,cid,ctr,nonce);
+  size_t rlen=plen+16;aad[0]=(uint8_t)dir;aad[1]=cid>>8;aad[2]=cid;aad[3]=rlen>>8;aad[4]=rlen;
+  out[0]=rlen>>8;out[1]=rlen;chacha_xor(key,nonce,1,plain,out+2,plen);
+  aead_tag(key,nonce,aad,5,out+2,plen,out+2+plen);return(int)(2+rlen);
+}
+int vay_record_open(const uint8_t key[32],int dir,uint16_t cid,uint64_t ctr,const uint8_t*record,size_t rlen,uint8_t*plain,size_t cap){
+  if(rlen<16||rlen-16>cap)return-1;size_t plen=rlen-16;uint8_t nonce[12],aad[5],tag[16];record_nonce(dir,cid,ctr,nonce);
+  aad[0]=(uint8_t)dir;aad[1]=cid>>8;aad[2]=cid;aad[3]=rlen>>8;aad[4]=rlen;
+  aead_tag(key,nonce,aad,5,record,plen,tag);
+  uint8_t diff=0;for(int i=0;i<16;i++)diff|=tag[i]^record[plen+i];if(diff)return-1;
+  chacha_xor(key,nonce,1,record,plain,plen);return(int)plen;
 }
