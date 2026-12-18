@@ -7,7 +7,7 @@ import java.io.*;
 import java.net.*;
 import java.util.*;
 import java.util.concurrent.*;
-public class VayVpnService extends VpnService {
+public class VayVpnService extends VpnService { public static final String ACTION_STOP = "id.embeng.vaydns.STOP"; public static volatile boolean vpnRunning; public static volatile String vpnStatus = "○ Berhenti — VPN mati"; private static final StringBuilder SVC_LOG = new StringBuilder(); static void slog(String m) { String line = "[" + new java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.US).format(new java.util.Date()) + "] " + m; Log.i(TAG, line); synchronized (SVC_LOG) { SVC_LOG.append(line).append((char) 10); if (SVC_LOG.length() > 20000) SVC_LOG.delete(0, SVC_LOG.length() - 20000); } } public static String logSnapshot() { synchronized (SVC_LOG) { return SVC_LOG.toString(); } }
   static final String TAG = "VayVpn";
   final Object lock = new Object();
   final Object tunLock = new Object();
@@ -27,11 +27,11 @@ public class VayVpnService extends VpnService {
     volatile boolean established, closed, clientFin;
     final ByteArrayOutputStream pending = new ByteArrayOutputStream();
   }
-  public int onStartCommand(Intent intent, int flags, int startId) {
+  public int onStartCommand(Intent intent, int flags, int startId) { if (intent != null && ACTION_STOP.equals(intent.getAction())) { slog("■ Berhenti diterima VpnService: mematikan client, menutup TUN, stopSelf()"); try { MainActivity.nativeStop(); } catch (Throwable e) { slog("nativeStop gagal: " + e); } synchronized (lock) { cleanupLocked(); } stopSelf(); return START_NOT_STICKY; } if (intent == null) { slog("VpnService dimulai ulang sistem tanpa perintah (intent null) — tidak menyalakan VPN sendiri, stopSelf()"); synchronized (lock) { cleanupLocked(); } stopSelf(); return START_NOT_STICKY; }
     synchronized (lock) {
       if (running && tun != null) {
         Log.i(TAG, "VpnService sudah berjalan; start ganda diabaikan, TUN/SOCKS yang ada tetap dipakai");
-        return START_STICKY;
+        return START_NOT_STICKY;
       }
       cleanupLocked();
       try {
@@ -41,28 +41,28 @@ public class VayVpnService extends VpnService {
         try { b.addDisallowedApplication(getPackageName()); }
         catch (Exception e) { Log.w(TAG, "disallow gagal", e); }
         tun = b.establish();
-        if (tun == null) { Log.e(TAG, "establish TUN null"); stopSelf(); return START_NOT_STICKY; }
+        if (tun == null) { vpnRunning = false; vpnStatus = "○ Berhenti — establish() null, izin VPN belum diberikan/dicabut"; slog("✕ establish() null — izin VPN belum diberikan/dicabut, VpnService stopSelf()"); stopSelf(); return START_NOT_STICKY; }
         tunOut = new FileOutputStream(tun.getFileDescriptor());
         udpRelay = new DatagramSocket();
         try { protect(udpRelay); } catch (Exception ignored) {}
         pool = Executors.newCachedThreadPool();
-        running = true;
+        running = true; vpnRunning = true; vpnStatus = "● Berjalan — TUN aktif, client SOCKS 127.0.0.1:1080";
         final int gen = ++generation;
         final ParcelFileDescriptor tunFd = tun;
         final DatagramSocket relay = udpRelay;
         new Thread(() -> loop(gen, tunFd), "vay-tun").start();
         new Thread(() -> udpLoop(gen, relay), "vay-udp").start();
-        Log.i(TAG, "TUN jalan gen=" + gen + ", TCP via SOCKS 1080, UDP murni relay 1081, DNS fallback relay TCP");
+        slog("● VPN BERJALAN: TUN jalan gen=" + gen + ", TCP via SOCKS 1080, UDP relay 1081, DNS 8.8.8.8 — logo VPN di status bar normal selama ini");
       } catch (Exception e) {
-        Log.e(TAG, "start gagal", e);
+        Log.e(TAG, "start gagal", e); slog("✕ VpnService GAGAL mulai: " + e + " — TUN dibersihkan, stopSelf()");
         cleanupLocked();
         stopSelf();
         return START_NOT_STICKY;
       }
     }
-    return START_STICKY;
+    return START_NOT_STICKY;
   }
-  void cleanupLocked() {
+  void cleanupLocked() { boolean wasRunning = running || tun != null; vpnRunning = false; vpnStatus = "○ Berhenti — VPN mati";
     running = false;
     generation++;
     for (Flow f : flows.values()) {
@@ -72,12 +72,12 @@ public class VayVpnService extends VpnService {
     flows.clear();
     if (pool != null) { pool.shutdownNow(); pool = null; }
     if (udpRelay != null) { udpRelay.close(); udpRelay = null; }
-    synchronized (tunLock) { tunOut = null; }
-    if (tun != null) { try { tun.close(); } catch (Exception ignored) {} tun = null; }
+    synchronized (tunLock) { if (tunOut != null) { try { tunOut.close(); } catch (Exception ignored) {} tunOut = null; } }
+    if (tun != null) { try { tun.close(); } catch (Exception ignored) {} tun = null; } if (wasRunning) slog("○ VPN BERHENTI: TUN ditutup, flow/UDP/pool dibersihkan — logo VPN harus hilang dari status bar");
   }
   void cleanup() { synchronized (lock) { cleanupLocked(); } }
-  public void onDestroy() { cleanup(); super.onDestroy(); }
-  public void onRevoke() { cleanup(); stopSelf(); super.onRevoke(); }
+  public void onDestroy() { slog("VpnService onDestroy(): cleanup TUN"); cleanup(); super.onDestroy(); }
+  public void onRevoke() { slog("VPN dicabut sistem (onRevoke): mematikan client, cleanup TUN, stopSelf()"); try { MainActivity.nativeStop(); } catch (Throwable ignored) {} cleanup(); stopSelf(); super.onRevoke(); }
   void loop(int gen, ParcelFileDescriptor tunFd) {
     FileInputStream in = new FileInputStream(tunFd.getFileDescriptor());
     byte[] pkt = new byte[32767];
@@ -92,7 +92,7 @@ public class VayVpnService extends VpnService {
       }
     }
     if (gen == generation && running) {
-      Log.e(TAG, "TUN berhenti; VpnService dihentikan agar internet tidak blackhole");
+      try { in.close(); } catch (Exception ignored) {} slog("✕ Loop TUN berhenti — cleanup dan stopSelf() agar internet tidak blackhole; tekan Berhenti lalu Mulai untuk restart bersih");
       cleanup();
       stopSelf();
     }
