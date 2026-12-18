@@ -2,25 +2,18 @@
 #define VAYDNS_H
 #include <stddef.h>
 #include <stdint.h>
-
-/* Wire EmbengDNS-VayDNS v2, enkripsi DI ATAS stream KCP:
- * - Satu QTYPE NAPTR (35). Tanpa TXT/NULL.
- * - Datagram DNS hanya membawa segmen KCP plaintext:
- *     client_id u16be | segmen KCP (maks MTU 80)
- *   Poll kosong = client_id saja. Wire maks 82 byte, Base32 maks
- *   132 char lowercase tanpa padding =, label 63+63+6, tiap <63+1.
- * - Upstream QNAME label Base32 + domain, server gabung semua label.
- * - Downstream satu NAPTR regexp !^.*$!<base32>!.
- * - Di dalam stream andal KCP, pertama handshake salt sesi:
- *     client: 'V' '1' salt_c[8] client_id u16be
- *     server: 'V' '1' salt_s[8] client_id u16be
- *   Salt acak unik tiap sesi. Kunci sesi per arah diturunkan dari
- *   PSK + salt_c + salt_s + arah, counter record mulai 0 naik 1,
- *   jadi nonce tidak pernah dipakai ulang antar sesi/arah.
- * - Sesudah handshake, stream berisi record AEAD ChaCha20-Poly1305:
- *     len u16be | client_id u16be | counter u32be | ct(frame)+tag16
- *   frame: stream_id u32be | type u8 | len u16be | payload
- *   type 1=OPEN 2=DATA 3=CLOSE 4=OPEN_OK 5=OPEN_FAIL
+/* Wire v3: AEAD ChaCha20-Poly1305 DI ATAS stream KCP.
+ * Datagram DNS: client_id u16be | segmen KCP plaintext MTU80.
+ * Poll kosong client_id saja. Wire maks 82, Base32 maks 132 char
+ * lowercase tanpa padding =, label <=63 (63+63+6), server gabung label.
+ * Downstream satu NAPTR regexp, TTL 0. Query ID unik berurutan.
+ * Handshake dalam stream KCP: 'V''1' salt[8] client_id u16be dua sisi.
+ * Subkunci HKDF-SHA256: salt=salt_c||salt_s, IKM=PSK,
+ * info c2s/s2c terpisah. Counter record 64-bit implisit mulai 0,
+ * naik 1 per record, nonce dir|counter64|client_id|'V'.
+ * Record stream: len u16be | ciphertext(frame) | tag16.
+ * len = panjang ciphertext+tag. Partial read ditangani buffer stream.
+ * Frame: stream_id u32be | type u8 | len u16be | payload.
  */
 #define VAY_QTYPE_NAPTR 35
 #define VAY_KCP_MTU 80
@@ -36,16 +29,14 @@ int vay_b32_decode(const char *in, size_t len, uint8_t *out, size_t cap);
 int vay_hex32(const char *hex, uint8_t out[32]);
 uint64_t vay_now_ms(void);
 void vay_random(void *buf, size_t len);
-/* AEAD record di atas KCP, aad = header 6 byte. */
-int vay_seal(const uint8_t key[32], int dir, uint16_t client_id, uint32_t counter,
-             const uint8_t *plain, size_t plen, uint8_t *out, size_t cap);
-int vay_open(const uint8_t key[32], int dir, const uint8_t *wire, size_t wlen,
-             uint16_t *client_id, uint32_t *counter, uint8_t *plain, size_t cap);
-/* Kunci sesi unik dari PSK dan salt dua sisi. */
 void vay_derive_session_key(const uint8_t psk[32], const uint8_t salt_c[8],
                             const uint8_t salt_s[8], int dir, uint8_t out[32]);
-typedef struct { uint32_t hi; uint64_t bits; int init; } vay_replay;
-int vay_replay_check(vay_replay *r, uint32_t counter);
+int vay_record_seal(const uint8_t key[32], int dir, uint16_t client_id,
+                    uint64_t counter, const uint8_t *plain, size_t plen,
+                    uint8_t *out, size_t cap);
+int vay_record_open(const uint8_t key[32], int dir, uint16_t client_id,
+                    uint64_t counter, const uint8_t *record, size_t rlen,
+                    uint8_t *plain, size_t cap);
 int vay_dns_query(uint16_t id, const char *qname, uint8_t *out, size_t cap);
 int vay_dns_parse_question(const uint8_t *pkt, size_t len, char *qname, size_t cap,
                            uint16_t *qtype, size_t *qend);
