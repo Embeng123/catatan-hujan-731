@@ -44,7 +44,8 @@ static int kcp_output(const char *buf, int len, ikcpcb *kcp, void *user) {
   uint8_t wire[VAY_WIRE_MAX]; wire[0] = s->client_id >> 8; wire[1] = s->client_id; wire[2] = VAY_WIRE_KCP;
   memcpy(wire + 3, buf, len); queue_down(s, wire, len + 3); return 0;
 }
-static void send_frame(session *s, uint32_t id, int type, const uint8_t *data, size_t len) {
+static void send_frame(session *s, uint32_t id, int type, const uint8_t *data, size_t len) { fprintf(stderr, "[frame] server kirim type=%d id=%u len=%zu hs=%d
+", type, id, len, s->handshake);
   if (!s->handshake) return;
   uint8_t f[VAY_FRAME_HDR + VAY_FRAME_DATA_MAX]; if (len > VAY_FRAME_DATA_MAX) len = VAY_FRAME_DATA_MAX;
   f[0] = id >> 24; f[1] = id >> 16; f[2] = id >> 8; f[3] = id; f[4] = type; f[5] = len >> 8; f[6] = len;
@@ -70,7 +71,8 @@ static int connect_target(const char *target) {
   if (connect(fd, res->ai_addr, res->ai_addrlen) < 0 && errno != EINPROGRESS) { close(fd); freeaddrinfo(res); return -1; }
   freeaddrinfo(res); return fd;
 }
-static void handle_frame(session *s, const uint8_t *f, size_t len) {
+static void handle_frame(session *s, const uint8_t *f, size_t len) { if (len >= 7) fprintf(stderr, "[frame] server terima type=%d len=%zu
+", f[4], len);
   if (len < VAY_FRAME_HDR) return;
   uint32_t id = ((uint32_t)f[0] << 24) | ((uint32_t)f[1] << 16) | ((uint32_t)f[2] << 8) | f[3];
   int type = f[4]; size_t plen = ((size_t)f[5] << 8) | f[6]; if (plen > len - 7) return;
