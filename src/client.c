@@ -190,7 +190,7 @@ static void send_dns(client *c, const uint8_t *wire, size_t wlen, uint64_t now) 
   if (n > 0 && sendto(c->dns_fd, pkt, n, 0, (struct sockaddr *)&c->resolver, sizeof c->resolver) > 0) { c->inflight++; c->last_send = now; }
 }
 static void pacer(client *c, uint64_t now) {
-  ikcp_update(c->kcp, (IUINT32)now);
+  if (((c->upq_tail - c->upq_head + 256) % 256) < 128) ikcp_update(c->kcp, (IUINT32)now);
   while (c->upq_head != c->upq_tail && c->inflight < MAX_INFLIGHT && pacer_take(c, now)) {
     send_dns(c, c->upq[c->upq_head], c->upq_len[c->upq_head], now);
     c->upq_head = (c->upq_head + 1) % 256;
