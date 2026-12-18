@@ -189,7 +189,7 @@ static void send_dns(client *c, const uint8_t *wire, size_t wlen, uint64_t now) 
   uint8_t pkt[2048]; int n = vay_dns_query(c->query_id++, qname, pkt, sizeof pkt);
   if (n > 0 && sendto(c->dns_fd, pkt, n, 0, (struct sockaddr *)&c->resolver, sizeof c->resolver) > 0) { c->inflight++; c->last_send = now; }
 }
-static void pacer(client *c, uint64_t now) {
+static void pacer(client *c, uint64_t now) { static uint64_t last_stat; if (now - last_stat > 5000) { last_stat = now; fprintf(stderr, "[stat] client inflight=%d upq=%d waitsnd=%d hs=%d milli=%lld", c->inflight, (c->upq_tail - c->upq_head + 256) % 256, ikcp_waitsnd(c->kcp), c->handshake, (long long)c->pacer_milli); fputc(10, stderr); }
   ikcp_update(c->kcp, (IUINT32)now);
   while (c->upq_head != c->upq_tail && c->inflight < MAX_INFLIGHT && pacer_take(c, now)) {
     send_dns(c, c->upq[c->upq_head], c->upq_len[c->upq_head], now);
