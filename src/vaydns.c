@@ -60,6 +60,13 @@ void vay_random(void *buf, size_t len) {
 
 /* ChaCha20-Poly1305 RFC 8439. */
 static uint32_t ld32(const uint8_t *p){return (uint32_t)p[0]|((uint32_t)p[1]<<8)|((uint32_t)p[2]<<16)|((uint32_t)p[3]<<24);}
+
+static void chacha_xor(const uint8_t key[32],const uint8_t nonce[12],uint32_t ctr,const uint8_t *in,uint8_t *out,size_t len); void vay_derive_session_key(const uint8_t psk[32],const uint8_t salt_c[8],const uint8_t salt_s[8],int dir,uint8_t out[32]){
+  uint8_t in[64]={0},nonce[12]={0};
+  memcpy(in,"embeng-vaydns-v2-session",24); memcpy(in+24,salt_c,8); memcpy(in+32,salt_s,8); in[40]=(uint8_t)dir;
+  memcpy(nonce,salt_c,4); memcpy(nonce+4,salt_s,4); nonce[8]=(uint8_t)dir; nonce[9]='V'; nonce[10]='2';
+  uint8_t tmp[64]; chacha_xor(psk,nonce,7,in,tmp,64); memcpy(out,tmp,32);
+}
 static void st32(uint8_t *p,uint32_t v){p[0]=v;p[1]=v>>8;p[2]=v>>16;p[3]=v>>24;}
 static uint32_t rotl(uint32_t v,int n){return (v<<n)|(v>>(32-n));}
 #define QR(a,b,c,d) do{a+=b;d^=a;d=rotl(d,16);c+=d;b^=c;b=rotl(b,12);a+=b;d^=a;d=rotl(d,8);c+=d;b^=c;b=rotl(b,7);}while(0)
@@ -198,9 +205,9 @@ int vay_dns_naptr_response(const uint8_t *query, size_t qlen, size_t qend,
   size_t rdlen=2+2+1+1+1+6+bl+1+1;
   if(o+10+rdlen>cap||6+bl+1>255) return -1;
   out[o++]=0xc0; out[o++]=0x0c; out[o++]=0; out[o++]=VAY_QTYPE_NAPTR;
-  out[o++]=0; out[o++]=1; out[o++]=out[o++]=out[o++]=out[o++]=0;
+  out[o++]=0; out[o++]=1; out[o++]=out[o++]=0;out[o++]=0;out[o++]=0;
   out[o++]=(uint8_t)(rdlen>>8); out[o++]=(uint8_t)rdlen;
-  out[o++]=out[o++]=out[o++]=out[o++]=0;
+  out[o++]=out[o++]=0;out[o++]=0;out[o++]=0;
   out[o++]=0; out[o++]=0;
   out[o++]=(uint8_t)(6+bl+1); memcpy(out+o,"!^.*$!",6); o+=6;
   memcpy(out+o,b32,bl); o+=bl; out[o++]='!'; out[o++]=0;
@@ -232,7 +239,7 @@ int vay_qname_from_wire(const uint8_t *wire, size_t wlen, const char *domain,
                         char *out, size_t cap){
   char b32[VAY_B32_MAX+1]; int n=vay_b32_encode(wire,wlen,b32,sizeof b32); if(n<0) return -1;
   size_t o=0; int pos=0;
-  while(pos<n){ int chunk=n-pos>63?63:n-pos;
+  while(pos<n){ int chunk=n-pos>62?62:n-pos;
     if(o+(size_t)chunk+1>=cap) return -1;
     memcpy(out+o,b32+pos,chunk); o+=chunk; pos+=chunk; out[o++]='.'; }
   size_t dl=strlen(domain); if(o+dl>=cap) return -1;
