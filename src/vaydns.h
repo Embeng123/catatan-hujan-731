@@ -61,8 +61,8 @@ int vay_record_open(const uint8_t key[32], int dir, uint16_t client_id,
 /* Datagram UDP: client_id u16be | counter u32be | ciphertext | tag16. */
 int vay_seal(const uint8_t key[32], int dir, uint16_t client_id, uint32_t counter,
              const uint8_t *plain, size_t plen, uint8_t *out, size_t cap);
-int vay_open(const uint8_t key[32], int dir, uint16_t client_id,
-             const uint8_t *in, size_t len, uint32_t *counter_out,
+int vay_open(const uint8_t key[32], int dir,
+             const uint8_t *in, size_t len, uint16_t *client_id, uint32_t *counter_out,
              uint8_t *plain, size_t cap);
 int vay_dns_query(uint16_t id, const char *qname, uint8_t *out, size_t cap);
 int vay_dns_parse_question(const uint8_t *pkt, size_t len, char *qname, size_t cap,
