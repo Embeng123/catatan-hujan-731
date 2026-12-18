@@ -196,7 +196,7 @@ static void pacer(client *c, uint64_t now) { static uint64_t last_stat; if (now 
     c->upq_head = (c->upq_head + 1) % 256;
   }
   int active = c->upq_head != c->upq_tail || ikcp_waitsnd(c->kcp) > 0;
-  uint64_t interval = active ? 1 : 500;
+  for (int i = 0; i < MAX_STREAMS; i++) if (c->streams[i].fd > 0 && c->streams[i].state >= 3) active = 1; for (int i = 0; i < MAX_STREAMS; i++) if (c->streams[i].fd > 0 && c->streams[i].state >= 3) active = 1; uint64_t interval = active ? 1 : 500;
   if (c->inflight < MAX_INFLIGHT && now - c->last_poll >= interval && pacer_take(c, now)) {
     c->last_poll = now;
     uint8_t poll_wire[3] = {c->client_id >> 8, c->client_id, VAY_WIRE_KCP};
