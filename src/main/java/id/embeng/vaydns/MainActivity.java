@@ -11,57 +11,160 @@ import java.security.cert.Certificate;
 import javax.net.ssl.*;
 public class MainActivity extends Activity {
   static { System.loadLibrary("vaydns"); }
-  native int nativeRun(String domain,String resolver,String psk,int port);
+  native int nativeRun(String domain, String resolver, String psk, int port);
   native void nativeStop();
-  EditText domain,resolver,psk; TextView log; Button start,stop; Thread nativeThread; volatile boolean running;
-  void say(String s){ runOnUiThread(()->{ log.append(s+"\n"); }); }
-  EditText field(LinearLayout root,String hint,String val){ EditText e=new EditText(this); e.setHint(hint); e.setText(val); e.setSingleLine(true); root.addView(e); return e; }
-  protected void onCreate(Bundle b){ super.onCreate(b);
-    SharedPreferences p=getSharedPreferences("vay",MODE_PRIVATE);
-    LinearLayout root=new LinearLayout(this); root.setOrientation(LinearLayout.VERTICAL); root.setPadding(32,32,32,32);
-    TextView title=new TextView(this); title.setText("EmbengDNS VayDNS\nNAPTR saja, KCP ikcp, PSK ChaCha20-Poly1305"); title.setTextSize(20); root.addView(title);
-    domain=field(root,"Domain tunnel, mis. d.example.com",p.getString("domain",""));
-    resolver=field(root,"Resolver, mis. 8.8.8.8:53",p.getString("resolver","8.8.8.8:53"));
-    psk=field(root,"PSK 64 hex",p.getString("psk",""));
-    start=new Button(this); start.setText("Mulai: SOCKS, verifikasi TLS penuh, lalu VPN"); root.addView(start);
-    stop=new Button(this); stop.setText("Berhenti"); root.addView(stop);
-    log=new TextView(this); ScrollView sv=new ScrollView(this); sv.addView(log); root.addView(sv);
+  EditText domain, resolver, psk;
+  TextView log;
+  Button start, stop;
+  // State proses, bukan state Activity: rotasi/buka ulang layar tidak boleh
+  // melahirkan client native kedua yang berebut SOCKS 1080 (rc=1 di #79).
+  static Thread nativeThread;
+  static volatile boolean desired;
+  static volatile int generation;
+  static String activeConfig = "";
+  void say(String s) { runOnUiThread(() -> { if (log != null) log.append(s + "\n"); }); }
+  EditText field(LinearLayout root, String hint, String val) {
+    EditText e = new EditText(this); e.setHint(hint); e.setText(val); e.setSingleLine(true);
+    root.addView(e); return e;
+  }
+  protected void onCreate(Bundle b) {
+    super.onCreate(b);
+    SharedPreferences p = getSharedPreferences("vay", MODE_PRIVATE);
+    LinearLayout root = new LinearLayout(this);
+    root.setOrientation(LinearLayout.VERTICAL); root.setPadding(32, 32, 32, 32);
+    TextView title = new TextView(this);
+    title.setText("EmbengDNS VayDNS\nNAPTR saja, KCP ikcp, PSK ChaCha20-Poly1305");
+    title.setTextSize(20); root.addView(title);
+    domain = field(root, "Domain tunnel, mis. d.example.com", p.getString("domain", ""));
+    resolver = field(root, "Resolver, mis. 8.8.8.8:53", p.getString("resolver", "8.8.8.8:53"));
+    psk = field(root, "PSK 64 hex", p.getString("psk", ""));
+    start = new Button(this); start.setText("Mulai: SOCKS, verifikasi TLS penuh, lalu VPN"); root.addView(start);
+    stop = new Button(this); stop.setText("Berhenti"); root.addView(stop);
+    log = new TextView(this); ScrollView sv = new ScrollView(this); sv.addView(log); root.addView(sv);
     setContentView(root);
-    start.setOnClickListener(v->startAll());
-    stop.setOnClickListener(v->{ nativeStop(); stopService(new Intent(this,VayVpnService.class)); say("Berhenti diminta."); });
+    start.setOnClickListener(v -> startAll());
+    stop.setOnClickListener(v -> stopAll());
+    if (desired) say("Client native masih berjalan dari sesi layar sebelumnya; SOCKS 127.0.0.1:1080 tetap dipakai, tidak start ganda.");
   }
-  void startAll(){
-    String d=domain.getText().toString().trim(), r=resolver.getText().toString().trim(), k=psk.getText().toString().trim();
-    if(d.isEmpty()||r.isEmpty()||k.length()!=64){ say("Isi domain, resolver, PSK 64 hex."); return; }
-    getSharedPreferences("vay",MODE_PRIVATE).edit().putString("domain",d).putString("resolver",r).putString("psk",k).apply();
-    if(!running){ running=true; nativeThread=new Thread(()->{ int rc=nativeRun(d,r,k,1080); running=false; say("Client native berhenti rc="+rc); }); nativeThread.start(); }
-    say("Client SOCKS 127.0.0.1:1080 jalan. Verifikasi TLS ClientHello penuh lewat tunnel...");
-    new Thread(()->{
-      try{ String info=verifyTls(); say("TLS LULUS: "+info); say("Baru sekarang VpnService diminta.");
-        runOnUiThread(()->{ Intent prep=VpnService.prepare(this); if(prep!=null) startActivityForResult(prep,7); else startVpn(); });
-      }catch(Exception e){ say("TLS GAGAL, VpnService TIDAK dimulai: "+e); }
-    }).start();
+  void stopAll() {
+    synchronized (MainActivity.class) { desired = false; generation++; activeConfig = ""; nativeStop(); }
+    stopService(new Intent(this, VayVpnService.class));
+    say("Berhenti diminta. VpnService dihentikan dan client native melepas SOCKS 1080/UDP 1081; tekan Mulai untuk restart bersih.");
   }
-  void startVpn(){ startService(new Intent(this,VayVpnService.class)); say("VpnService dimulai."); }
-  protected void onActivityResult(int req,int res,Intent data){ super.onActivityResult(req,res,data); if(req==7&&res==RESULT_OK) startVpn(); else if(req==7) say("Izin VPN ditolak."); }
-  String verifyTls() throws Exception {
-    Exception last=null;
-    for(int attempt=1;attempt<=12;attempt++){
-      try{
-        Proxy proxy=new Proxy(Proxy.Type.SOCKS,new InetSocketAddress("127.0.0.1",1080));
-        Socket raw=new Socket(proxy); raw.connect(InetSocketAddress.createUnresolved("example.com",443),15000); raw.setSoTimeout(20000);
-        SSLSocketFactory f=(SSLSocketFactory)SSLSocketFactory.getDefault();
-        SSLSocket ssl=(SSLSocket)f.createSocket(raw,"example.com",443,true);
-        SSLParameters params=ssl.getSSLParameters(); params.setEndpointIdentificationAlgorithm("HTTPS"); ssl.setSSLParameters(params);
+  void supervise(int gen, String d, String r, String k) {
+    int failures = 0, busy = 0, lastRc = 0;
+    try {
+      while (desired && gen == generation) {
+        long t0 = System.currentTimeMillis();
+        int rc;
+        try { rc = nativeRun(d, r, k, 1080); }
+        catch (Throwable t) { rc = -1; say("Client native exception: " + t); }
+        lastRc = rc;
+        if (!desired || gen != generation) break;
+        if (System.currentTimeMillis() - t0 > 30000) failures = 0;
+        if (rc == 3 && ++busy <= 20) {
+          // Instance lama masih menutup socket; tunggu, jangan hitung gagal.
+          say("Client native lama masih berhenti; menunggu SOCKS 1080 bebas...");
+          Thread.sleep(500); continue;
+        }
+        busy = 0; failures++;
+        if (failures >= 10) {
+          synchronized (MainActivity.class) { if (gen == generation) { desired = false; activeConfig = ""; } }
+          say("Client native berhenti rc=" + rc + " dan gagal hidup lagi 10 kali. VpnService dihentikan agar internet tidak blackhole; tekan Mulai untuk coba lagi.");
+          stopService(new Intent(this, VayVpnService.class));
+          break;
+        }
+        say("Client native berhenti rc=" + rc + ". Menghidupkan lagi SOCKS 1080 (percobaan " + failures + "/10) tanpa mematikan VpnService...");
+        Thread.sleep(1500);
+      }
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+    } finally {
+      synchronized (MainActivity.class) {
+        if (nativeThread == Thread.currentThread()) nativeThread = null;
+      }
+      say("Supervisor client native selesai rc=" + lastRc + ".");
+    }
+  }
+  void startAll() {
+    String d = domain.getText().toString().trim(), r = resolver.getText().toString().trim(), k = psk.getText().toString().trim();
+    if (d.isEmpty() || r.isEmpty() || k.length() != 64) { say("Isi domain, resolver, PSK 64 hex."); return; }
+    getSharedPreferences("vay", MODE_PRIVATE).edit().putString("domain", d).putString("resolver", r).putString("psk", k).apply();
+    String config = d + "|" + r + "|" + k;
+    int gen; Thread spawn = null; boolean already = false, restarted = false;
+    synchronized (MainActivity.class) {
+      if (desired && config.equals(activeConfig)) {
+        gen = generation; already = nativeThread != null && nativeThread.isAlive();
+      } else {
+        restarted = desired;
+        desired = true; activeConfig = config; gen = ++generation;
+        if (restarted) nativeStop();
+      }
+      if (nativeThread == null || !nativeThread.isAlive()) {
+        spawn = new Thread(() -> supervise(gen, d, r, k), "vay-native");
+        nativeThread = spawn;
+      }
+    }
+    if (spawn != null) { spawn.start(); say(restarted ? "Konfigurasi berubah; client native di-restart, SOCKS 127.0.0.1:1080 dihidupkan lagi." : "Client SOCKS 127.0.0.1:1080 dimulai."); }
+    else if (already) say("Client native sudah berjalan; memakai SOCKS 127.0.0.1:1080 yang ada, tidak start ganda.");
+    say("Verifikasi TLS ClientHello penuh lewat tunnel...");
+    final int verifyGen = gen;
+    new Thread(() -> {
+      try {
+        String info = verifyTls(verifyGen);
+        if (!desired || verifyGen != generation) { say("Start dibatalkan sebelum VpnService dimulai."); return; }
+        say("TLS LULUS: " + info); say("Baru sekarang VpnService diminta.");
+        runOnUiThread(() -> {
+          if (!desired || verifyGen != generation) return;
+          Intent prep = VpnService.prepare(this);
+          if (prep != null) startActivityForResult(prep, 7); else startVpn();
+        });
+      } catch (Exception e) {
+        if (desired && verifyGen == generation) say("TLS GAGAL, VpnService TIDAK dimulai: " + e);
+        else say("Verifikasi TLS dibatalkan.");
+      }
+    }, "vay-verify").start();
+  }
+  void startVpn() {
+    if (!desired) { say("VpnService tidak dimulai karena Berhenti sudah ditekan."); return; }
+    startService(new Intent(this, VayVpnService.class)); say("VpnService dimulai.");
+  }
+  protected void onActivityResult(int req, int res, Intent data) {
+    super.onActivityResult(req, res, data);
+    if (req == 7 && res == RESULT_OK) startVpn();
+    else if (req == 7) say("Izin VPN ditolak.");
+  }
+  String verifyTls(int gen) throws Exception {
+    Exception last = null;
+    for (int attempt = 1; attempt <= 12; attempt++) {
+      if (!desired || gen != generation) throw new IOException("start dibatalkan");
+      Socket raw = null; SSLSocket ssl = null;
+      try {
+        Proxy proxy = new Proxy(Proxy.Type.SOCKS, new InetSocketAddress("127.0.0.1", 1080));
+        raw = new Socket(proxy);
+        raw.connect(InetSocketAddress.createUnresolved("example.com", 443), 15000);
+        raw.setSoTimeout(20000);
+        SSLSocketFactory f = (SSLSocketFactory) SSLSocketFactory.getDefault();
+        ssl = (SSLSocket) f.createSocket(raw, "example.com", 443, true);
+        SSLParameters params = ssl.getSSLParameters();
+        params.setEndpointIdentificationAlgorithm("HTTPS"); ssl.setSSLParameters(params);
         ssl.startHandshake();
-        SSLSession s=ssl.getSession(); Certificate[] certs=s.getPeerCertificates();
-        if(certs.length==0) throw new IOException("sertifikat peer kosong");
-        OutputStream out=ssl.getOutputStream(); out.write("GET / HTTP/1.1\r\nHost: example.com\r\nConnection: close\r\n\r\n".getBytes("UTF-8")); out.flush();
-        BufferedReader in=new BufferedReader(new InputStreamReader(ssl.getInputStream(),"UTF-8"));
-        String line=in.readLine(); ssl.close();
-        if(line==null||!line.contains("200")) throw new IOException("HTTP tidak 200: "+line);
-        return s.getProtocol()+" "+s.getCipherSuite()+" cert="+certs[0].getType()+" "+line;
-      }catch(Exception e){ last=e; say("TLS coba "+attempt+" belum: "+e.getMessage()); Thread.sleep(2500); }
+        SSLSession s = ssl.getSession(); Certificate[] certs = s.getPeerCertificates();
+        if (certs.length == 0) throw new IOException("sertifikat peer kosong");
+        OutputStream out = ssl.getOutputStream();
+        out.write("GET / HTTP/1.1\r\nHost: example.com\r\nConnection: close\r\n\r\n".getBytes("UTF-8")); out.flush();
+        BufferedReader in = new BufferedReader(new InputStreamReader(ssl.getInputStream(), "UTF-8"));
+        String line = in.readLine();
+        if (line == null || !line.contains("200")) throw new IOException("HTTP tidak 200: " + line);
+        return s.getProtocol() + " " + s.getCipherSuite() + " cert=" + certs[0].getType() + " " + line;
+      } catch (Exception e) {
+        last = e;
+        if (!desired || gen != generation) throw e;
+        say("TLS coba " + attempt + " belum: " + e.getMessage());
+        Thread.sleep(2500);
+      } finally {
+        try { if (ssl != null) ssl.close(); else if (raw != null) raw.close(); } catch (Exception ignored) {}
+      }
     }
     throw last;
   }
