@@ -60,7 +60,8 @@ static void send_record(client *c, const uint8_t *frame, size_t len) {
   int n = vay_record_seal(c->tx_key, 0, c->client_id, c->tx_counter++, frame, len, rec, sizeof rec);
   if (n < 0) return; ikcp_send(c->kcp, (const char *)rec, n);
 }
-static void send_frame(client *c, uint32_t id, int type, const uint8_t *data, size_t len) {
+static void send_frame(client *c, uint32_t id, int type, const uint8_t *data, size_t len) { fprintf(stderr, "[frame] client kirim type=%d id=%u len=%zu hs=%d
+", type, id, len, c->handshake);
   uint8_t f[VAY_FRAME_HDR + VAY_FRAME_DATA_MAX]; if (len > VAY_FRAME_DATA_MAX) len = VAY_FRAME_DATA_MAX;
   f[0] = id >> 24; f[1] = id >> 16; f[2] = id >> 8; f[3] = id; f[4] = type; f[5] = len >> 8; f[6] = len;
   if (len) memcpy(f + 7, data, len);
@@ -79,7 +80,8 @@ static void queue_out(stream *s, const uint8_t *data, size_t len) {
   if (len > sizeof s->out - s->out_len) len = sizeof s->out - s->out_len;
   memcpy(s->out + s->out_len, data, len); s->out_len += len;
 }
-static void handle_frame(client *c, const uint8_t *f, size_t len) {
+static void handle_frame(client *c, const uint8_t *f, size_t len) { if (len >= 7) fprintf(stderr, "[frame] client terima type=%d len=%zu
+", f[4], len);
   if (len < VAY_FRAME_HDR) return;
   uint32_t id = ((uint32_t)f[0] << 24) | ((uint32_t)f[1] << 16) | ((uint32_t)f[2] << 8) | f[3];
   int type = f[4]; size_t plen = ((size_t)f[5] << 8) | f[6]; if (plen > len - 7) return;
