@@ -189,7 +189,7 @@ static void on_query_one(void) {
   uint64_t now = vay_now_ms();
   session *s = session_for(cid, now); if (!s) return;
   int type = wlen >= 3 ? wire[2] : VAY_WIRE_KCP;
-  if (type == VAY_WIRE_KCP && wlen > 3) { ikcp_input(s->kcp, (const char *)wire + 3, wlen - 3); drain_kcp(s); }
+  if (type == VAY_WIRE_KCP && wlen > 3) { ikcp_input(s->kcp, (const char *)wire + 3, wlen - 3); drain_kcp(s); static uint64_t last_stat; if (now - last_stat > 5000) { last_stat = now; fprintf(stderr, "[stat] server downq=%d waitsnd=%d hs=%d", (s->downq_tail - s->downq_head + 256) % 256, ikcp_waitsnd(s->kcp), s->handshake); fputc(10, stderr); } }
   else if (type == VAY_WIRE_UDP) on_udp_wire(s, wire, wlen, now);
   ikcp_update(s->kcp, (IUINT32)now); ikcp_flush(s->kcp);
   uint8_t down[VAY_WIRE_MAX]; int dlen;
