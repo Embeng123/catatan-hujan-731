@@ -145,7 +145,7 @@ static void on_dns_one(client *c, uint64_t now) {
   uint16_t cid = ((uint16_t)wire[0] << 8) | wire[1]; if (cid != c->client_id) return;
   if (c->inflight > 0) c->inflight--;
   int type = wlen >= 3 ? wire[2] : VAY_WIRE_KCP;
-  if (type == VAY_WIRE_KCP && wlen > 3) { ikcp_input(c->kcp, (const char *)wire + 3, wlen - 3); drain_kcp(c); }
+  if (type == VAY_WIRE_KCP && wlen > 3) { ikcp_input(c->kcp, (const char *)wire + 3, wlen - 3); drain_kcp(c); ikcp_flush(c->kcp); }
   else if (type == VAY_WIRE_UDP) on_udp_down(c, wire, wlen, now);
 }
 static void on_dns(client *c, uint64_t now) { for (int i = 0; i < 64; i++) on_dns_one(c, now); }
@@ -189,7 +189,7 @@ static void send_dns(client *c, const uint8_t *wire, size_t wlen, uint64_t now) 
   uint8_t pkt[2048]; int n = vay_dns_query(c->query_id++, qname, pkt, sizeof pkt);
   if (n > 0 && sendto(c->dns_fd, pkt, n, 0, (struct sockaddr *)&c->resolver, sizeof c->resolver) > 0) { c->inflight++; c->last_send = now; }
 }
-static void pacer(client *c, uint64_t now) { static uint64_t last_stat; if (now - last_stat > 5000) { last_stat = now; fprintf(stderr, "[stat] client inflight=%d upq=%d waitsnd=%d hs=%d milli=%lld", c->inflight, (c->upq_tail - c->upq_head + 256) % 256, ikcp_waitsnd(c->kcp), c->handshake, (long long)c->pacer_milli); fputc(10, stderr); }
+static void pacer(client *c, uint64_t now) { static uint64_t last_stat; if (now - last_stat > 5000) { last_stat = now; fprintf(stderr, "[stat] client inflight=%d upq=%d waitsnd=%d hs=%d milli=%lld kcpin=%zu rxctr=%llu", c->inflight, (c->upq_tail - c->upq_head + 256) % 256, ikcp_waitsnd(c->kcp), c->handshake, (long long)c->pacer_milli, c->kcp_in_len, (unsigned long long)c->rx_counter); fputc(10, stderr); }
   ikcp_update(c->kcp, (IUINT32)now);
   while (c->upq_head != c->upq_tail && c->inflight < MAX_INFLIGHT && pacer_take(c, now)) {
     send_dns(c, c->upq[c->upq_head], c->upq_len[c->upq_head], now);
