@@ -14,7 +14,7 @@
 #include <sys/socket.h>
 #include <unistd.h>
 #define MAX_STREAMS 64
-#define MAX_INFLIGHT 64
+#define MAX_INFLIGHT 64static uint64_t stat_sent, stat_resp, stat_fail;
 #define MAX_UDP_FLOWS 64
 volatile sig_atomic_t vay_stop = 0;
 typedef struct { int fd; uint32_t id; int state; uint8_t in[8192]; size_t in_len; uint8_t out[65536]; size_t out_len, out_off; } stream;
@@ -139,7 +139,7 @@ static void on_udp_down(client *c, const uint8_t *wire, size_t wlen, uint64_t no
 static void on_dns_one(client *c, uint64_t now) {
   uint8_t pkt[2048]; ssize_t n = recv(c->dns_fd, pkt, sizeof pkt, 0); if (n <= 0) return;
   char b32[VAY_B32_MAX + 1];
-  if (vay_dns_parse_naptr(pkt, n, b32, sizeof b32) < 0) return;
+  if (vay_dns_parse_naptr(pkt, n, b32, sizeof b32) < 0) { stat_fail++; return; } stat_resp++;
   uint8_t wire[VAY_WIRE_MAX]; int wlen = vay_b32_decode(b32, strlen(b32), wire, sizeof wire);
   if (wlen < 2) return;
   uint16_t cid = ((uint16_t)wire[0] << 8) | wire[1]; if (cid != c->client_id) return;
@@ -187,9 +187,9 @@ static void send_dns(client *c, const uint8_t *wire, size_t wlen, uint64_t now) 
   char qname[512];
   if (vay_qname_from_wire(wire, wlen, c->domain, qname, sizeof qname) < 0) return;
   uint8_t pkt[2048]; int n = vay_dns_query(c->query_id++, qname, pkt, sizeof pkt);
-  if (n > 0 && sendto(c->dns_fd, pkt, n, 0, (struct sockaddr *)&c->resolver, sizeof c->resolver) > 0) { c->inflight++; c->last_send = now; }
+  if (n > 0 && sendto(c->dns_fd, pkt, n, 0, (struct sockaddr *)&c->resolver, sizeof c->resolver) > 0) { c->inflight++; stat_sent++; c->last_send = now; }
 }
-static void pacer(client *c, uint64_t now) { static uint64_t last_stat; if (now - last_stat > 5000) { last_stat = now; fprintf(stderr, "[stat] client inflight=%d upq=%d waitsnd=%d hs=%d milli=%lld kcpin=%zu rxctr=%llu", c->inflight, (c->upq_tail - c->upq_head + 256) % 256, ikcp_waitsnd(c->kcp), c->handshake, (long long)c->pacer_milli, c->kcp_in_len, (unsigned long long)c->rx_counter); fputc(10, stderr); }
+static void pacer(client *c, uint64_t now) { static uint64_t last_stat; if (now - last_stat > 5000) { last_stat = now; fprintf(stderr, "[stat] client inflight=%d upq=%d waitsnd=%d hs=%d milli=%lld kcpin=%zu rxctr=%llu sent=%llu resp=%llu fail=%llu", c->inflight, (c->upq_tail - c->upq_head + 256) % 256, ikcp_waitsnd(c->kcp), c->handshake, (long long)c->pacer_milli, c->kcp_in_len, (unsigned long long)c->rx_counter, (unsigned long long)stat_sent, (unsigned long long)stat_resp, (unsigned long long)stat_fail); fputc(10, stderr); }
   ikcp_update(c->kcp, (IUINT32)now);
   while (c->upq_head != c->upq_tail && c->inflight < MAX_INFLIGHT && pacer_take(c, now)) {
     send_dns(c, c->upq[c->upq_head], c->upq_len[c->upq_head], now);
