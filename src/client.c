@@ -254,8 +254,7 @@ static void stream_readable(client *c, stream *s) {
 }
 int vay_client_run(const char *domain, const char *resolver, const char *psk_hex, int socks_port);
 static void close_fd(int *fd) { if (*fd >= 0) close(*fd); *fd = -1; } static int client_finish(client *c, int rc) { for (int i = 0; i < MAX_STREAMS; i++) close_fd(&c->streams[i].fd); close_fd(&c->listen_fd); close_fd(&c->udp_fd); close_fd(&c->dns_fd); if (c->kcp) { ikcp_release(c->kcp); c->kcp = NULL; } if (G == c) G = NULL; __atomic_store_n(&vay_running, 0, __ATOMIC_SEQ_CST); return rc; } static int bind_retry(int fd, const struct sockaddr *addr, socklen_t len) { for (int i = 0; i < 50; i++) { if (bind(fd, addr, len) == 0) return 0; if (errno != EADDRINUSE || vay_stop) return -1; poll(NULL, 0, 100); } errno = EADDRINUSE; return -1; } void vay_client_stop(void) { vay_stop = 1; } int vay_client_run(const char *domain, const char *resolver, const char *psk_hex, int socks_port) { vay_stop = 0;
-  if (__atomic_exchange_n(&vay_running, 1, __ATOMIC_SEQ_CST)) { fprintf(stderr, "client sudah berjalan; start ganda diabaikan
-"); return 3; } vay_stop = 0; static client cli; G = &cli; memset(&cli, 0, sizeof cli); client *c = &cli; c->dns_fd = c->listen_fd = c->udp_fd = -1;
+  if (__atomic_exchange_n(&vay_running, 1, __ATOMIC_SEQ_CST)) { fprintf(stderr, "client sudah berjalan; start ganda diabaikan"); return 3; } vay_stop = 0; static client cli; G = &cli; memset(&cli, 0, sizeof cli); client *c = &cli; c->dns_fd = c->listen_fd = c->udp_fd = -1;
   snprintf(c->domain, sizeof c->domain, "%s", domain);
   if (vay_hex32(psk_hex, c->key) < 0) { fprintf(stderr, "psk harus 64 hex"); return client_finish(c, 2); }
   char rbuf[256]; snprintf(rbuf, sizeof rbuf, "%s", resolver);
