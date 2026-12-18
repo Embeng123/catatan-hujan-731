@@ -309,7 +309,7 @@ int vay_client_start(const char *domain, const char *resolver, const char *psk_h
         if (s->fd >= 0 && (pf[3 + i].revents & (POLLERR | POLLHUP))) close_stream(c, s, s->state >= 3);
       }
     }
-    for (int i = 0; i < MAX_UDP_FLOWS; i++) if (c->udpflows[i].used && now - c->udpflows[i].last_seen > 120000) c->udpflows[i].used = 0;
+    for (int i = 0; i < MAX_UDP_FLOWS; i++) if (c->udpflows[i].used && now > c->udpflows[i].last_seen && now - c->udpflows[i].last_seen > 120000) c->udpflows[i].used = 0;
     pacer(c, now);
   }
   return 0;
