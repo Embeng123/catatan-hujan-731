@@ -32,7 +32,7 @@ jobs:
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-34" "build-tools;34.0.0" "ndk;26.1.10909125" "cmake;3.22.1"
       - name: Build APK
-        run: gradle assembleDebug --no-daemon --stacktrace
+        run: for i in 1 2 3 4 5; do gradle assembleDebug --no-daemon --stacktrace && break; sleep 30; done; ls build/outputs/apk/debug/*.apk
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
