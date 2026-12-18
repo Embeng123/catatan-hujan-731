@@ -33,7 +33,7 @@ cc -g -fsanitize=address,undefined -std=gnu11 -Ithird_party/kcp -o "$TMP/client-
 CLIENT_PID=$!
 cleanup(){ kill $HTTP_PID $TLS_PID $UDP_PID $SERVER_PID $CLIENT_PID 2>/dev/null || true; echo ---server---; cat "$TMP/server.log" || true; echo ---client---; cat "$TMP/client.log" || true; }
 trap cleanup EXIT
-sleep 1
+sleep 15
 echo "Uji TLS ClientHello penuh lewat SOCKS-KCP..."
 curl -kfsS --max-time 60 --socks5-hostname 127.0.0.1:11080 https://127.0.0.1:18443/ -o "$TMP/tls.html"
 grep -qi "s_server" "$TMP/tls.html" || grep -qi "SSL" "$TMP/tls.html"
