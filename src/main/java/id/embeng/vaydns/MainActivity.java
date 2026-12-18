@@ -49,7 +49,7 @@ public class MainActivity extends Activity {
   void stopAll() {
     synchronized (MainActivity.class) { desired = false; generation++; activeConfig = ""; nativeStop(); }
     stopVpnService();
-    say("■ Berhenti ditekan: client native dimatikan (nativeStop), ACTION_STOP + stopService dikirim ke VpnService untuk menutup TUN. Tunggu log ○ VPN BERHENTI, Status jadi ○ Berhenti, dan logo VPN hilang dari status bar."); updateStatus(); tekan Mulai untuk restart bersih.");
+    say("■ Berhenti ditekan: client native dimatikan (nativeStop), ACTION_STOP + stopService dikirim ke VpnService untuk menutup TUN. Tunggu log ○ VPN BERHENTI, Status jadi ○ Berhenti, dan logo VPN hilang dari status bar."); updateStatus();
   }
   void supervise(int gen, String d, String r, String k) {
     int failures = 0, busy = 0, lastRc = 0;
