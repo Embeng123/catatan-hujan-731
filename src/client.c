@@ -252,8 +252,8 @@ static void stream_readable(client *c, stream *s) {
     s->in_len = 0;
   }
 }
-int vay_client_start(const char *domain, const char *resolver, const char *psk_hex, int socks_port);
-int vay_client_start(const char *domain, const char *resolver, const char *psk_hex, int socks_port) {
+int vay_client_run(const char *domain, const char *resolver, const char *psk_hex, int socks_port);
+void vay_client_stop(void) { vay_stop = 1; } int vay_client_run(const char *domain, const char *resolver, const char *psk_hex, int socks_port) { vay_stop = 0;
   static client cli; G = &cli; memset(&cli, 0, sizeof cli); client *c = &cli;
   snprintf(c->domain, sizeof c->domain, "%s", domain);
   if (vay_hex32(psk_hex, c->key) < 0) { fprintf(stderr, "psk harus 64 hex\n"); return 2; }
@@ -327,6 +327,6 @@ int main(int argc, char **argv) {
   }
   if (!domain || !resolver || !psk) { fprintf(stderr, "pakai: %s --domain tun.contoh.id --resolver 1.1.1.1 --psk <64hex> [--socks 1080]\n", argv[0]); return 2; }
   signal(SIGINT, on_signal); signal(SIGTERM, on_signal); signal(SIGPIPE, SIG_IGN);
-  return vay_client_start(domain, resolver, psk, socks);
+  return vay_client_run(domain, resolver, psk, socks);
 }
 #endif
