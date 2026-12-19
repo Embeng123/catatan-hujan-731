@@ -30,7 +30,7 @@ typedef struct {
   uint8_t kcp_in[65536]; size_t kcp_in_len;
   uint8_t pending[262144]; size_t pending_len;
   uint8_t upq[256][VAY_WIRE_MAX]; int upq_len[256], upq_head, upq_tail;
-  int inflight; uint16_t query_id; uint64_t last_poll, last_send;
+  int inflight; uint16_t query_id; uint32_t query_seq; uint64_t last_poll, last_send;
   int64_t pacer_milli; uint64_t pacer_last;
 } client;
 static client *G;
@@ -140,12 +140,12 @@ static void on_udp_down(client *c, const uint8_t *wire, size_t wlen, uint64_t no
 static void on_dns_one(client *c, uint64_t now) {
   uint8_t pkt[2048]; ssize_t n = recv(c->dns_fd, pkt, sizeof pkt, 0); if (n <= 0) return;
   char b32[VAY_B32_MAX + 1];
-  if (vay_dns_parse_naptr(pkt, n, b32, sizeof b32) < 0) { stat_fail++; return; } stat_resp++;
+  if (vay_dns_parse_naptr(pkt, n, b32, sizeof b32) < 0) { stat_fail++; if (c->inflight > 0) c->inflight--; return; } stat_resp++;
   uint8_t wire[VAY_WIRE_MAX]; int wlen = vay_b32_decode(b32, strlen(b32), wire, sizeof wire);
   if (wlen < 2) return;
-  uint16_t cid = ((uint16_t)wire[0] << 8) | wire[1]; if (cid != c->client_id) return;
+  uint16_t cid = ((uint16_t)wire[0] << 8) | wire[1]; if (cid != c->client_id) { if (c->inflight > 0) c->inflight--; return; }
   if (c->inflight > 0) c->inflight--;
-  int type = wlen >= 3 ? wire[2] : VAY_WIRE_KCP;
+  int type = wlen >= 3 ? (wire[2] & VAY_WIRE_TYPE_MASK) : VAY_WIRE_KCP;
   if (type == VAY_WIRE_KCP && wlen > 3) { ikcp_input(c->kcp, (const char *)wire + 3, wlen - 3); drain_kcp(c); ikcp_flush(c->kcp); }
   else if (type == VAY_WIRE_UDP) on_udp_down(c, wire, wlen, now);
 }
@@ -185,7 +185,14 @@ static void on_udp_relay(client *c, uint64_t now) {
   }
 }
 static void send_dns(client *c, const uint8_t *wire, size_t wlen, uint64_t now) { 
-  char qname[512];
+  char qname[512]; uint8_t qwire[VAY_QUERY_WIRE_MAX];
+  if (wlen < 3 || wlen > VAY_WIRE_MAX) return;
+  /* Nonce seq32: qname tiap query unik, resolver rekursif (mis. 8.8.8.8)
+   * tidak bisa menyajikan poll/segmen ulang dari cache atau coalesce
+   * query identik; tanpa ini downstream berhenti di server. */
+  memcpy(qwire, wire, wlen); qwire[2] |= VAY_WIRE_NONCE;
+  uint32_t seq = ++c->query_seq; qwire[wlen] = seq >> 24; qwire[wlen + 1] = seq >> 16;
+  qwire[wlen + 2] = seq >> 8; qwire[wlen + 3] = seq; wire = qwire; wlen += 4;
   if (vay_qname_from_wire(wire, wlen, c->domain, qname, sizeof qname) < 0) return;
   uint8_t pkt[2048]; int n = vay_dns_query(c->query_id++, qname, pkt, sizeof pkt);
   if (n > 0 && sendto(c->dns_fd, pkt, n, 0, (struct sockaddr *)&c->resolver, sizeof c->resolver) > 0) { c->inflight++; stat_sent++; c->last_send = now; }
@@ -262,7 +269,7 @@ static void close_fd(int *fd) { if (*fd >= 0) close(*fd); *fd = -1; } static int
   c->resolver.sin_family = AF_INET; c->resolver.sin_port = htons(rport);
   if (inet_pton(AF_INET, rbuf, &c->resolver.sin_addr) != 1) { fprintf(stderr, "resolver tidak valid"); return client_finish(c, 2); }
   vay_random(&c->client_id, 2); if (!c->client_id) c->client_id = 1;
-  vay_random(c->salt_c, 8); vay_random(&c->query_id, 2);
+  vay_random(c->salt_c, 8); vay_random(&c->query_id, 2); vay_random(&c->query_seq, 4);
   for (int i = 0; i < MAX_STREAMS; i++) c->streams[i].fd = -1;
   c->dns_fd = socket(AF_INET, SOCK_DGRAM, 0); set_nonblock(c->dns_fd);
   c->listen_fd = socket(AF_INET, SOCK_STREAM, 0); if (c->dns_fd < 0 || c->listen_fd < 0) { perror("socket client"); return client_finish(c, 1); }
