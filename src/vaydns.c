@@ -283,6 +283,9 @@ int vay_dns_parse_naptr(const uint8_t *pkt, size_t len, char *b32, size_t cap){
   }
   return -1;
 }
+int vay_dns_query(uint16_t id,const char *qname,uint8_t *out,size_t cap){return vay_dns_query_edns(id,qname,1,out,cap);}
+int vay_dns_query_has_edns(const uint8_t *pkt,size_t len,size_t qend){if(!pkt||qend+11>len)return 0;if(((pkt[10]<<8)|pkt[11])<1)return 0;const uint8_t *o=pkt+qend;if(o[0]!=0||o[1]!=0||o[2]!=41)return 0;return ((o[3]<<8)|o[4])>=VAY_EDNS_UDP_SIZE;}
+int vay_dns_naptr_budget(size_t qend,int edns1232){if(!edns1232||qend+11>=VAY_EDNS_UDP_SIZE)return 3+VAY_KCP_MTU_DOWN_NAPTR;size_t avail=VAY_EDNS_UDP_SIZE-11-qend;for(int w=VAY_DOWN_WIRE_MAX;w>3+VAY_KCP_MTU_DOWN_NAPTR;w--){size_t cost=0;int left=w;while(left>0){int c=left>VAY_NAPTR_CHUNK_MAX?VAY_NAPTR_CHUNK_MAX:left;cost+=24+4*((c+2)/3);left-=c;}if(cost<=avail)return w;}return 3+VAY_KCP_MTU_DOWN_NAPTR;}
 int vay_dns_aaaa_budget(size_t qend){
   if(qend>=512) return 0;
   size_t rec=(512-qend)/28; if(rec>VAY_AAAA_RECORD_MAX) rec=VAY_AAAA_RECORD_MAX;
@@ -416,7 +419,7 @@ int vay_dns_parse_down(const uint8_t *pkt, size_t len, uint8_t *wire, size_t cap
     for(size_t i=0;i<rec;i++) if(!(got&(1<<(int)i))) return -1;
     memcpy(wire,tmp,wlen); return (int)wlen;
   }
-  char b32[VAY_DOWN_B32_MAX+1];
+  return parse_naptr_multi(pkt,len,wire,cap); char b32[VAY_DOWN_B32_MAX+1];
   int n=vay_dns_parse_naptr(pkt,len,b32,sizeof b32);
   if(n<0) return -1;
   return vay_b32_decode(b32,(size_t)n,wire,cap);
