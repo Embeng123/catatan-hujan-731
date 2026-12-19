@@ -5,7 +5,7 @@
 /* Wire v3: client_id u16be | flag tipe u8 | payload. Tipe 0=KCP (TCP),
  * 1=UDP murni. Poll client_id|0. Wire maks 82, query maks 86, Base32 maks 138
  * lowercase tanpa padding =, label <=63 (63+63+12), server gabung label.
- * Satu QTYPE NAPTR, downstream satu regexp, TTL 0, query ID unik.
+ * Satu QTYPE AAAA multi-record (NAPTR lama fallback), TTL 0, ID unik.
  * Tiap query client ditambah nonce seq32 (flag 0x40): qname selalu unik,
  * jadi resolver rekursif tidak menyajikan poll/segmen dari cache/coalesce.
  * Downstream flag 0x80 = server masih punya antrean/unacked.
@@ -19,6 +19,7 @@
  * Shared pacer client membatasi semua query (KCP+UDP+poll) per detik.
  */
 #define VAY_QTYPE_NAPTR 35
+#define VAY_QTYPE_AAAA 28
 #define VAY_KCP_MTU 79
 #define VAY_WIRE_MAX 82
 #define VAY_B32_MAX 138
@@ -77,17 +78,27 @@ int vay_dns_parse_question(const uint8_t *pkt, size_t len, char *qname, size_t c
 int vay_dns_naptr_response(const uint8_t *query, size_t qlen, size_t qend,
                            const char *b32, uint8_t *out, size_t cap);
 int vay_dns_parse_naptr(const uint8_t *pkt, size_t len, char *b32, size_t cap);
+int vay_dns_aaaa_budget(size_t qend);
+int vay_dns_aaaa_response(const uint8_t *query, size_t qlen, size_t qend,
+                          const uint8_t *wire, size_t wlen, uint8_t *out, size_t cap);
+int vay_dns_parse_down(const uint8_t *pkt, size_t len, uint8_t *wire, size_t cap);
 int vay_qname_from_wire(const uint8_t *wire, size_t wlen, const char *domain,
                         char *out, size_t cap);
 int vay_wire_from_qname(const char *qname, const char *domain,
                         uint8_t *out, size_t cap);
 
 
-/* Downstream NAPTR: regexp maks 255 (6+248+1), paket DNS tetap <512.
- * Server KCP MTU152 (payload128) vs upstream MTU79 (payload55). */
-#define VAY_KCP_MTU_DOWN 152
-#define VAY_DOWN_WIRE_MAX 155
+/* Downstream AAAA multi-record: 16 record x (12 header RR + 16 rdata)
+ * muat paket DNS <=512 untuk poll; wire maks 239 = 3 + segmen KCP 212
+ * (payload188) + segmen ACK KCP 24 yang dipak. Record pertama:
+ * byte0 0x20+indeks (global unicast, anti-acak/dedup resolver),
+ * byte1 panjang wire, 14 byte data; record lain 15 byte data.
+ * NAPTR lama tetap diparse/dilayani wire<=155 (MTU152 payload128). */
+#define VAY_KCP_MTU_DOWN 212
+#define VAY_KCP_MTU_DOWN_NAPTR 152
+#define VAY_DOWN_WIRE_MAX 239
 #define VAY_DOWN_B32_MAX 248
+#define VAY_AAAA_RECORD_MAX 16
 #define VAY_KCP_WND 192
 
 
