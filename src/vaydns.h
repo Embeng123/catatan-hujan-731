@@ -81,4 +81,16 @@ int vay_qname_from_wire(const uint8_t *wire, size_t wlen, const char *domain,
                         char *out, size_t cap);
 int vay_wire_from_qname(const char *qname, const char *domain,
                         uint8_t *out, size_t cap);
+
+
+/* Downstream NAPTR: regexp maks 255 (6+248+1), paket DNS tetap <512.
+ * Server KCP MTU152 (payload128) vs upstream MTU79 (payload55). */
+#define VAY_KCP_MTU_DOWN 152
+#define VAY_DOWN_WIRE_MAX 155
+#define VAY_DOWN_B32_MAX 248
+#define VAY_KCP_WND 192
+
+
+
+
 #endif
