@@ -239,7 +239,7 @@ static void on_query_one(void) {
   if (downq_count(s) > 0 || ikcp_waitsnd(s->kcp) > 0) down[2] |= VAY_WIRE_MORE;
   uint8_t resp[2048]; int rlen;
   if (qtype == VAY_QTYPE_AAAA) rlen = vay_dns_aaaa_response(pkt, (size_t)n, qend, down, (size_t)dlen, resp, sizeof resp);
-  else { char b32[VAY_DOWN_B32_MAX + 1]; if (vay_b32_encode(down, (size_t)dlen, b32, sizeof b32) < 0) return; rlen = vay_dns_naptr_response(pkt, (size_t)n, qend, b32, resp, sizeof resp); }
+  else if (edns) rlen = vay_dns_naptr_response_b64(pkt, (size_t)n, qend, down, (size_t)dlen, resp, sizeof resp); else { char b32[VAY_DOWN_B32_MAX + 1]; if (vay_b32_encode(down, (size_t)dlen, b32, sizeof b32) < 0) return; rlen = vay_dns_naptr_response(pkt, (size_t)n, qend, b32, resp, sizeof resp); }
   if (rlen > 0) sendto(G->dns_fd, resp, rlen, 0, (struct sockaddr *)&from, flen);
 }
 static void on_query(void) { for (int i = 0; i < 96; i++) on_query_one(); }
@@ -264,7 +264,7 @@ int main(int argc, char **argv) {
   if (bind(srv.dns_fd, (struct sockaddr *)&addr, sizeof addr) < 0) { perror("bind"); return 1; }
   set_nonblock(srv.dns_fd);
   signal(SIGINT, on_signal); signal(SIGTERM, on_signal); signal(SIGPIPE, SIG_IGN);
-  fprintf(stderr, "[vaydns] server domain=%s port=%d qtype=AAAA/NAPTR mtu=%d udp=murni\n", domain, port, VAY_KCP_MTU_DOWN);
+  fprintf(stderr, "[vaydns] server domain=%s port=%d qtype=NAPTR-edns1232/legacy/AAAA-lama mtu=%d udp=murni\n", domain, port, VAY_KCP_MTU_DOWN);
   while (!stop_flag) {
     struct pollfd pf[1 + MAX_SESSIONS * (MAX_STREAMS + MAX_UDP_FLOWS)];
     int si[1 + MAX_SESSIONS * (MAX_STREAMS + MAX_UDP_FLOWS)], ti[1 + MAX_SESSIONS * (MAX_STREAMS + MAX_UDP_FLOWS)], np = 0;
