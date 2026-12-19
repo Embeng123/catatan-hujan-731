@@ -4,7 +4,8 @@ Client dan server C gaya catatan hujan. Repo lama `kucing-oren-123` adalah backu
 
 ## Keputusan desain
 
-- Satu QTYPE saja: **NAPTR (35)**. Tanpa TXT, tanpa NULL. Respons NAPTR **TTL 0**.
+- Satu QTYPE saja: **AAAA (28)** multi-record. Tanpa TXT, tanpa NULL. Respons AAAA **TTL 0**. NAPTR lama hanya fallback untuk klien lama (server melayani sesuai QTYPE query, MTU downstream NAPTR tetap 152).
+- Evaluasi QTYPE terbuka by.U (respons <=512, poll pendek): PTR paling ringan untuk satu record nama (wire sekitar155, payload KCP128, overhead rdata0), MX +2 byte, SRV +6 byte, NAPTR regexp sekitar +10 byte dan Base32; semuanya mentok satu nama 255 byte. AAAA satu record hanya 16 byte, tetapi multi-record raw tanpa Base32 membawa wire239/payload188 per RTT (+47% dari128) dengan efisiensi byte/payload mirip NAPTR. AAAA dipilih untuk kecepatan per RTT; PTR hanya menghemat sekitar12 byte/respons tanpa menambah payload.
 - ARQ TCP memakai **KCP matang `ikcp.c`/`ikcp.h`** dari skywind3000/kcp cabang `v1`, diambil `scripts/fetch-kcp.sh`.
 - Enkripsi **PSK ChaCha20-Poly1305**, bukan Noise pubkey. PSK 32 byte ditulis 64 hex.
 - TCP: AEAD **di atas stream KCP**, bukan per-datagram di bawah KCP.
@@ -12,19 +13,19 @@ Client dan server C gaya catatan hujan. Repo lama `kucing-oren-123` adalah backu
 - ClientID **2 byte** bawaan catatan hujan, sekaligus conv KCP.
 - Base32 lowercase, tanpa padding `=`, label QNAME **<=63**, server menggabung semua label sebelum domain tunnel lalu decode.
 - Query ID unik berurutan dari nilai awal acak.
-- **Shared pacer** client: semua query KCP+UDP+poll dibatasi **2000 PPS**, burst 128, maksimum 64 query terbang. Polling hot (flag MORE/data downstream <2 dtk/upstream antre) refill sampai 24 poll per putaran pacer interval 1 ms; stream terbuka tanpa data 10 ms; idle 500 ms.
+- **Shared pacer** client: semua query KCP+UDP+poll dibatasi **2000 PPS**, burst 128, maksimum 64 query terbang. Polling hot (flag MORE/data downstream <2 dtk/upstream antre/baru kirim upstream <3 dtk) refill sampai 24 poll per putaran pacer interval 1 ms; stream terbuka tanpa data refill 8 interval 2 ms; idle 500 ms.
 - **Nonce query**: tiap query client (poll, KCP, UDP) ditambah seq32 awal-acak (flag tipe 0x40), jadi QNAME selalu unik. Tanpa ini resolver rekursif (mis. 8.8.8.8 di by.U) bisa menyajikan poll identik dari cache/coalesce: downstream (mis. flight TLS 4 KB) berhenti di server walau OPEN/DATA upstream lolos, client timeout. Server membuang nonce; downstream flag 0x80 = masih ada antrean/unacked. APK dan binary server harus sama-sama diperbarui.
 
 ## Wire format v3
 
 ```
 client_id u16be | flag tipe u8 | payload
-tipe 0 = KCP (TCP), segmen upstream MTU 79 / downstream MTU 152 plaintext
+tipe 0 = KCP (TCP), segmen upstream MTU 79 / downstream MTU 212 plaintext
 tipe 1 = UDP murni terautentikasi
 poll = client_id | 0, semua query client + flag 0x40 + nonce seq32 di ekor wire
 ```
 
-Wire upstream maksimum 82 byte (query client 86 byte dengan nonce), Base32 maksimum 138 char, label `63+63+12`. Wire downstream maksimum 155 byte, Base32 248 char, regexp NAPTR 255, paket DNS <512, payload KCP downstream 128 byte (sebelumnya 55). Upstream QNAME label Base32 + domain, QTYPE NAPTR. Downstream satu record NAPTR regexp `!^.*$!<base32>!`, TTL 0. Downstream diambil lewat polling: setiap query client boleh dibalas satu segmen KCP atau satu fragmen UDP dari antrean server.
+Wire upstream maksimum 82 byte (query client 86 byte dengan nonce), Base32 maksimum 138 char, label `63+63+12`. Wire downstream maksimum 239 byte dalam AAAA multi-record (maks 16 record, paket DNS <=512, TTL 0): record pertama byte0 0x20+indeks, byte1 panjang wire, 14 byte data; record lain 15 byte data, tanpa Base32. Indeks membuat urutan acak/dedup resolver aman. Payload KCP downstream 188 byte (sebelumnya 128), sisa budget memak segmen ACK/kecil berikutnya dalam respons yang sama. Budget dihitung dari panjang question: poll pendek muat 239, query upstream panjang muat sekitar 179 dan segmen bulk yang tidak muat dilewati segmen kecil/ACK di belakang antrean. Downstream diambil lewat polling: setiap query client boleh dibalas segmen KCP (boleh beberapa segmen kecil terpak) atau satu segmen UDP dari antrean server.
 
 ### TCP di dalam stream KCP
 
@@ -34,7 +35,7 @@ Wire upstream maksimum 82 byte (query client 86 byte dengan nonce), Base32 maksi
 4. Frame plaintext: `stream_id u32be | type u8 | len u16be | payload`, type OPEN/DATA/CLOSE/OPEN_OK/OPEN_FAIL, payload data maksimum 2048.
 5. Partial read stream KCP ditangani buffer: handshake dan record hanya diproses sesudah byte lengkap terkumpul.
 
-KCP tuning: MTU upstream 79 / downstream 152, nodelay, interval 10 ms, resend 2, congestion control mati, window 192/192, min RTO 200 ms. Poll aktif 5 ms, idle 500 ms, tetap kena shared pacer 2000 PPS.
+KCP tuning: MTU upstream 79 / downstream 212, nodelay, interval 10 ms, resend 2, congestion control mati, window 192/192, min RTO 200 ms. Poll aktif 5 ms, idle 500 ms, tetap kena shared pacer 2000 PPS. Prioritas paket kecil: chunk frame baca stream 1024 byte, gate antre KCP client 128 segmen/server 96 segmen (sebelumnya 512/384) agar bulk tidak menahan Telegram, paket pending <=512 byte tetap dibaca melewati gate, dan segmen KCP kecil/ACK dipak dalam satu query/respons bila muat.
 
 ### UDP murni
 
