@@ -13,6 +13,7 @@ Client dan server C gaya catatan hujan. Repo lama `kucing-oren-123` adalah backu
 - Base32 lowercase, tanpa padding `=`, label QNAME **<=63**, server menggabung semua label sebelum domain tunnel lalu decode.
 - Query ID unik berurutan dari nilai awal acak.
 - **Shared pacer** client: semua query KCP+UDP+poll dibatasi **2000 PPS**, burst 128, maksimum 64 query terbang.
+- **Nonce query**: tiap query client (poll, KCP, UDP) ditambah seq32 awal-acak (flag tipe 0x40), jadi QNAME selalu unik. Tanpa ini resolver rekursif (mis. 8.8.8.8 di by.U) bisa menyajikan poll identik dari cache/coalesce: downstream (mis. flight TLS 4 KB) berhenti di server walau OPEN/DATA upstream lolos, client timeout. Server membuang nonce; downstream flag 0x80 = masih ada antrean/unacked. APK dan binary server harus sama-sama diperbarui.
 
 ## Wire format v3
 
@@ -20,10 +21,10 @@ Client dan server C gaya catatan hujan. Repo lama `kucing-oren-123` adalah backu
 client_id u16be | flag tipe u8 | payload
 tipe 0 = KCP (TCP), segmen MTU 79 plaintext
 tipe 1 = UDP murni terautentikasi
-poll kosong = client_id | 0
+poll = client_id | 0, semua query client + flag 0x40 + nonce seq32 di ekor wire
 ```
 
-Wire maksimum 82 byte, Base32 maksimum 132 char, label `63+63+6`. Upstream QNAME label Base32 + domain, QTYPE NAPTR. Downstream satu record NAPTR regexp `!^.*$!<base32>!`, TTL 0. Downstream diambil lewat polling: setiap query client boleh dibalas satu segmen KCP atau satu fragmen UDP dari antrean server.
+Wire maksimum 82 byte (query client 86 byte dengan nonce), Base32 maksimum 138 char, label `63+63+12`. Upstream QNAME label Base32 + domain, QTYPE NAPTR. Downstream satu record NAPTR regexp `!^.*$!<base32>!`, TTL 0. Downstream diambil lewat polling: setiap query client boleh dibalas satu segmen KCP atau satu fragmen UDP dari antrean server.
 
 ### TCP di dalam stream KCP
 
