@@ -19,10 +19,12 @@ jobs:
       - name: Upload server
         uses: actions/upload-artifact@v4
         with:
-          name: catatan-hujan-server
+          name: catatan-hujan-server-${{ github.sha }}
           path: |
             catatan-hujan-server
             catatan-hujan-client
+            if-no-files-found: error
+            retention-days: 30
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -36,5 +38,7 @@ jobs:
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: catatan-hujan-apk
+          name: catatan-hujan-apk-${{ github.sha }}
           path: build/outputs/apk/debug/*.apk
+            if-no-files-found: error
+            retention-days: 30
