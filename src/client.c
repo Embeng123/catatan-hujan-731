@@ -18,7 +18,7 @@
 static uint64_t stat_sent, stat_resp, stat_fail;
 #define MAX_UDP_FLOWS 64
 volatile sig_atomic_t vay_stop = 0; static int vay_running = 0;
-typedef struct { int fd; uint32_t id; int state; uint8_t in[8192]; size_t in_len; uint8_t out[65536]; size_t out_len, out_off; } stream;
+typedef struct { int fd; uint32_t id; int state; uint8_t in[8192]; size_t in_len; uint8_t out[131072]; size_t out_len, out_off; } stream;
 typedef struct { int used; uint16_t flow; uint8_t hdr[12]; struct sockaddr_in local; uint64_t last_seen; } udpflow;
 typedef struct {
   char domain[256]; struct sockaddr_in resolver;
@@ -29,18 +29,18 @@ typedef struct {
   udpflow udpflows[MAX_UDP_FLOWS]; vay_frag frags[16];
   uint8_t kcp_in[65536]; size_t kcp_in_len;
   uint8_t pending[262144]; size_t pending_len;
-  uint8_t upq[256][VAY_WIRE_MAX]; int upq_len[256], upq_head, upq_tail;
-  int inflight; uint16_t query_id; uint32_t query_seq; uint64_t last_poll, last_send;
+  uint8_t upq[512][VAY_WIRE_MAX]; int upq_len[512], upq_head, upq_tail;
+  int inflight; uint16_t query_id; uint32_t query_seq; uint64_t last_poll, last_send, last_down; int down_more;
   int64_t pacer_milli; uint64_t pacer_last;
 } client;
 static client *G;
 static void set_nonblock(int fd) { int f = fcntl(fd, F_GETFL, 0); fcntl(fd, F_SETFL, f | O_NONBLOCK); }
 static int queue_up(client *c, const uint8_t *wire, int len, int is_kcp) {
-  int occ = (c->upq_tail - c->upq_head + 256) % 256;
-  if (len > VAY_WIRE_MAX || occ >= 255) return -1;
-  if (is_kcp && occ > 192) return -1;
+  int occ = (c->upq_tail - c->upq_head + 512) % 512;
+  if (len > VAY_WIRE_MAX || occ >= 511) return -1;
+  if (is_kcp && occ > 384) return -1;
   memcpy(c->upq[c->upq_tail], wire, len); c->upq_len[c->upq_tail] = len;
-  c->upq_tail = (c->upq_tail + 1) % 256; return 0;
+  c->upq_tail = (c->upq_tail + 1) % 512; return 0;
 }
 static int kcp_output(const char *buf, int len, ikcpcb *kcp, void *user) {
   (void)kcp; client *c = user; if (len > VAY_KCP_MTU) return 0;
@@ -139,17 +139,17 @@ static void on_udp_down(client *c, const uint8_t *wire, size_t wlen, uint64_t no
 }
 static void on_dns_one(client *c, uint64_t now) {
   uint8_t pkt[2048]; ssize_t n = recv(c->dns_fd, pkt, sizeof pkt, 0); if (n <= 0) return;
-  char b32[VAY_B32_MAX + 1];
+  char b32[VAY_DOWN_B32_MAX + 1];
   if (vay_dns_parse_naptr(pkt, n, b32, sizeof b32) < 0) { stat_fail++; if (c->inflight > 0) c->inflight--; return; } stat_resp++;
-  uint8_t wire[VAY_WIRE_MAX]; int wlen = vay_b32_decode(b32, strlen(b32), wire, sizeof wire);
+  uint8_t wire[VAY_DOWN_WIRE_MAX]; int wlen = vay_b32_decode(b32, strlen(b32), wire, sizeof wire);
   if (wlen < 2) return;
   uint16_t cid = ((uint16_t)wire[0] << 8) | wire[1]; if (cid != c->client_id) { if (c->inflight > 0) c->inflight--; return; }
   if (c->inflight > 0) c->inflight--;
-  int type = wlen >= 3 ? (wire[2] & VAY_WIRE_TYPE_MASK) : VAY_WIRE_KCP;
+  if (wlen >= 3) { c->down_more = (wire[2] & VAY_WIRE_MORE) != 0; if (wlen > 3) c->last_down = now; } int type = wlen >= 3 ? (wire[2] & VAY_WIRE_TYPE_MASK) : VAY_WIRE_KCP;
   if (type == VAY_WIRE_KCP && wlen > 3) { ikcp_input(c->kcp, (const char *)wire + 3, wlen - 3); drain_kcp(c); ikcp_flush(c->kcp); }
   else if (type == VAY_WIRE_UDP) on_udp_down(c, wire, wlen, now);
 }
-static void on_dns(client *c, uint64_t now) { for (int i = 0; i < 64; i++) on_dns_one(c, now); }
+static void on_dns(client *c, uint64_t now) { for (int i = 0; i < 96; i++) on_dns_one(c, now); }
 static void on_udp_relay(client *c, uint64_t now) {
   for (int iter = 0; iter < 64; iter++) {
     uint8_t pkt[12 + VAY_UDP_DATA_MAX]; struct sockaddr_in from; socklen_t flen = sizeof from;
@@ -197,15 +197,15 @@ static void send_dns(client *c, const uint8_t *wire, size_t wlen, uint64_t now) 
   uint8_t pkt[2048]; int n = vay_dns_query(c->query_id++, qname, pkt, sizeof pkt);
   if (n > 0 && sendto(c->dns_fd, pkt, n, 0, (struct sockaddr *)&c->resolver, sizeof c->resolver) > 0) { c->inflight++; stat_sent++; c->last_send = now; }
 }
-static void pacer(client *c, uint64_t now) { static uint64_t last_stat; if (now - last_stat > 5000) { last_stat = now; fprintf(stderr, "[stat] client inflight=%d upq=%d waitsnd=%d hs=%d milli=%lld kcpin=%zu rxctr=%llu sent=%llu resp=%llu fail=%llu", c->inflight, (c->upq_tail - c->upq_head + 256) % 256, ikcp_waitsnd(c->kcp), c->handshake, (long long)c->pacer_milli, c->kcp_in_len, (unsigned long long)c->rx_counter, (unsigned long long)stat_sent, (unsigned long long)stat_resp, (unsigned long long)stat_fail); fputc(10, stderr); }
+static void pacer(client *c, uint64_t now) { static uint64_t last_stat; if (now - last_stat > 5000) { last_stat = now; fprintf(stderr, "[stat] client inflight=%d upq=%d waitsnd=%d hs=%d milli=%lld kcpin=%zu rxctr=%llu sent=%llu resp=%llu fail=%llu", c->inflight, (c->upq_tail - c->upq_head + 512) % 512, ikcp_waitsnd(c->kcp), c->handshake, (long long)c->pacer_milli, c->kcp_in_len, (unsigned long long)c->rx_counter, (unsigned long long)stat_sent, (unsigned long long)stat_resp, (unsigned long long)stat_fail); fputc(10, stderr); }
   ikcp_update(c->kcp, (IUINT32)now);
   while (c->upq_head != c->upq_tail && c->inflight < MAX_INFLIGHT && pacer_take(c, now)) {
     send_dns(c, c->upq[c->upq_head], c->upq_len[c->upq_head], now);
-    c->upq_head = (c->upq_head + 1) % 256;
+    c->upq_head = (c->upq_head + 1) % 512;
   }
   int active = c->upq_head != c->upq_tail || ikcp_waitsnd(c->kcp) > 0;
-  for (int i = 0; i < MAX_STREAMS; i++) if (c->streams[i].fd > 0 && c->streams[i].state >= 3) active = 1; for (int i = 0; i < MAX_STREAMS; i++) if (c->streams[i].fd > 0 && c->streams[i].state >= 3) active = 1; uint64_t interval = active ? 1 : 500;
-  if (c->inflight < MAX_INFLIGHT && now - c->last_poll >= interval && pacer_take(c, now)) {
+  for (int i = 0; i < MAX_STREAMS; i++) if (c->streams[i].fd > 0 && c->streams[i].state >= 3) active = 1; for (int i = 0; i < MAX_STREAMS; i++) if (c->streams[i].fd > 0 && c->streams[i].state >= 3) active = 1; int hot = c->down_more || (c->last_down && now - c->last_down < 2000) || c->upq_head != c->upq_tail || ikcp_waitsnd(c->kcp) > 0; uint64_t interval = hot ? 1 : (active ? 10 : 500); int refill = hot ? 24 : 1; int due = now - c->last_poll >= interval;
+  for (int n = 0; n < refill && c->inflight < MAX_INFLIGHT && due && pacer_take(c, now); n++) {
     c->last_poll = now;
     uint8_t poll_wire[3] = {c->client_id >> 8, c->client_id, VAY_WIRE_KCP};
     send_dns(c, poll_wire, 3, now);
@@ -282,7 +282,7 @@ static void close_fd(int *fd) { if (*fd >= 0) close(*fd); *fd = -1; } static int
   if (bind_retry(c->udp_fd, (struct sockaddr *)&ua, sizeof ua) < 0) { perror("udp relay bind"); return client_finish(c, 1); }
   set_nonblock(c->udp_fd);
   c->kcp = ikcp_create(c->client_id, c); ikcp_setoutput(c->kcp, kcp_output);
-  ikcp_setmtu(c->kcp, VAY_KCP_MTU); ikcp_nodelay(c->kcp, 1, 10, 2, 1); ikcp_wndsize(c->kcp, 64, 64);
+  ikcp_setmtu(c->kcp, VAY_KCP_MTU); ikcp_nodelay(c->kcp, 1, 10, 2, 1); ikcp_wndsize(c->kcp, VAY_KCP_WND, VAY_KCP_WND);
   c->kcp->rx_minrto = 200;
   uint8_t hello[VAY_HELLO_LEN]; hello[0] = 'V'; hello[1] = '1'; memcpy(hello + 2, c->salt_c, 8); hello[10] = c->client_id >> 8; hello[11] = c->client_id;
   ikcp_send(c->kcp, (const char *)hello, sizeof hello);
@@ -296,7 +296,7 @@ static void close_fd(int *fd) { if (*fd >= 0) close(*fd); *fd = -1; } static int
       stream *s = &c->streams[i];
       if (s->fd < 0) { pf[np++] = (struct pollfd){-1, 0, 0}; continue; }
       short ev = 0;
-      if (s->state != 5 && ikcp_waitsnd(c->kcp) <= 256) ev |= POLLIN;
+      if (s->state != 5 && ikcp_waitsnd(c->kcp) <= 512) ev |= POLLIN;
       if (s->out_len > s->out_off) ev |= POLLOUT;
       pf[np++] = (struct pollfd){s->fd, ev, 0};
     }
