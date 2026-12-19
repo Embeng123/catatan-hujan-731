@@ -27,21 +27,21 @@ struct session {
   uint16_t tx_frag_id; vay_frag frags[16]; udpflow udpflows[MAX_UDP_FLOWS];
   uint64_t last_seen; stream streams[MAX_STREAMS];
   uint8_t kcp_in[65536]; size_t kcp_in_len;
-  uint8_t downq[256][VAY_WIRE_MAX]; int downq_len[256], downq_head, downq_tail;
+  uint8_t downq[512][VAY_DOWN_WIRE_MAX]; int downq_len[512], downq_head, downq_tail;
 };
 typedef struct { char domain[256]; uint8_t key[32]; int dns_fd; session sessions[MAX_SESSIONS]; } server;
 static server *G;
 static void set_nonblock(int fd) { int f = fcntl(fd, F_GETFL, 0); fcntl(fd, F_SETFL, f | O_NONBLOCK); }
 static int queue_down(session *s, const uint8_t *wire, int len) {
-  int next = (s->downq_tail + 1) % 256;
-  if (next == s->downq_head || len > VAY_WIRE_MAX) return -1;
+  int next = (s->downq_tail + 1) % 512;
+  if (next == s->downq_head || len > VAY_DOWN_WIRE_MAX) return -1;
   memcpy(s->downq[s->downq_tail], wire, len); s->downq_len[s->downq_tail] = len; s->downq_tail = next; return 0;
 }
 static int kcp_output(const char *buf, int len, ikcpcb *kcp, void *user) {
   (void)kcp; session *s = user;
-  int occ = (s->downq_tail - s->downq_head + 256) % 256;
-  if (len > VAY_KCP_MTU || occ > 192) return 0;
-  uint8_t wire[VAY_WIRE_MAX]; wire[0] = s->client_id >> 8; wire[1] = s->client_id; wire[2] = VAY_WIRE_KCP;
+  int occ = (s->downq_tail - s->downq_head + 512) % 512;
+  if (len > VAY_KCP_MTU_DOWN || occ > 384) return 0;
+  uint8_t wire[VAY_DOWN_WIRE_MAX]; wire[0] = s->client_id >> 8; wire[1] = s->client_id; wire[2] = VAY_WIRE_KCP;
   memcpy(wire + 3, buf, len); queue_down(s, wire, len + 3); return 0;
 }
 static void send_frame(session *s, uint32_t id, int type, const uint8_t *data, size_t len) { fprintf(stderr, "[frame] server kirim type=%d id=%u len=%zu hs=%d\n", type, id, len, s->handshake);
@@ -126,7 +126,7 @@ static session *session_for(uint16_t cid, uint64_t now) {
   for (int i = 0; i < MAX_STREAMS; i++) s->streams[i].fd = -1;
   for (int i = 0; i < MAX_UDP_FLOWS; i++) s->udpflows[i].fd = -1;
   s->kcp = ikcp_create(cid, s); ikcp_setoutput(s->kcp, kcp_output);
-  ikcp_setmtu(s->kcp, VAY_KCP_MTU); ikcp_nodelay(s->kcp, 1, 10, 2, 1); ikcp_wndsize(s->kcp, 64, 64);
+  ikcp_setmtu(s->kcp, VAY_KCP_MTU_DOWN); ikcp_nodelay(s->kcp, 1, 10, 2, 1); ikcp_wndsize(s->kcp, VAY_KCP_WND, VAY_KCP_WND);
   s->kcp->rx_minrto = 200;
   return s;
 }
@@ -141,7 +141,7 @@ static void send_udp_down(session *s, uint16_t flow, const uint8_t ip[4], uint16
     plain[0] = flow >> 8; plain[1] = flow; plain[2] = fid >> 8; plain[3] = fid; plain[4] = i; plain[5] = cnt;
     memcpy(plain + 6, ip, 4); plain[10] = port >> 8; plain[11] = port;
     if (chunk) memcpy(plain + VAY_UDP_HDR, data + off, chunk);
-    uint8_t wire[VAY_WIRE_MAX]; wire[0] = s->client_id >> 8; wire[1] = s->client_id; wire[2] = VAY_WIRE_UDP;
+    uint8_t wire[VAY_DOWN_WIRE_MAX]; wire[0] = s->client_id >> 8; wire[1] = s->client_id; wire[2] = VAY_WIRE_UDP;
     int n = vay_seal(s->tx_udp_key, 1, s->client_id, s->tx_udp_counter++, plain, VAY_UDP_HDR + chunk, wire + 3, sizeof wire - 3);
     if (n < 0 || queue_down(s, wire, n + 3) < 0) return;
   }
@@ -186,20 +186,20 @@ static void on_query_one(void) {
   uint64_t now = vay_now_ms();
   session *s = session_for(cid, now); if (!s) return;
   int type = wlen >= 3 ? (wire[2] & VAY_WIRE_TYPE_MASK) : VAY_WIRE_KCP;
-  if (type == VAY_WIRE_KCP && wlen > 3) { ikcp_input(s->kcp, (const char *)wire + 3, wlen - 3); drain_kcp(s); static uint64_t last_stat; if (now - last_stat > 5000) { last_stat = now; fprintf(stderr, "[stat] server downq=%d waitsnd=%d hs=%d", (s->downq_tail - s->downq_head + 256) % 256, ikcp_waitsnd(s->kcp), s->handshake); fputc(10, stderr); } }
+  if (type == VAY_WIRE_KCP && wlen > 3) { ikcp_input(s->kcp, (const char *)wire + 3, wlen - 3); drain_kcp(s); static uint64_t last_stat; if (now - last_stat > 5000) { last_stat = now; fprintf(stderr, "[stat] server downq=%d waitsnd=%d hs=%d", (s->downq_tail - s->downq_head + 512) % 512, ikcp_waitsnd(s->kcp), s->handshake); fputc(10, stderr); } }
   else if (type == VAY_WIRE_UDP) on_udp_wire(s, wire, wlen, now);
   ikcp_update(s->kcp, (IUINT32)now); for (int j = 0; j < MAX_STREAMS; j++) { stream *st = &s->streams[j]; if (st->fd >= 0 && st->connecting && now > st->connect_deadline) { st->connecting = 0; if (!retry_open(s, st, "connect timeout")) { send_frame(s, st->id, VAY_F_OPEN_FAIL, NULL, 0); close_stream(s, st, 0); } } }
-  ikcp_flush(s->kcp); uint8_t down[VAY_WIRE_MAX]; int dlen; static uint64_t last_stat2; if (now - last_stat2 > 5000) { last_stat2 = now; fprintf(stderr, "[stat] serverpoll wlen=%d downq=%d waitsnd=%d kcpin=%zu txctr=%llu cid=%u hs=%d", wlen, (s->downq_tail - s->downq_head + 256) % 256, ikcp_waitsnd(s->kcp), s->kcp_in_len, (unsigned long long)s->tx_counter, s->client_id, s->handshake); fputc(10, stderr); }
+  ikcp_flush(s->kcp); uint8_t down[VAY_DOWN_WIRE_MAX]; int dlen; static uint64_t last_stat2; if (now - last_stat2 > 5000) { last_stat2 = now; fprintf(stderr, "[stat] serverpoll wlen=%d downq=%d waitsnd=%d kcpin=%zu txctr=%llu cid=%u hs=%d", wlen, (s->downq_tail - s->downq_head + 512) % 512, ikcp_waitsnd(s->kcp), s->kcp_in_len, (unsigned long long)s->tx_counter, s->client_id, s->handshake); fputc(10, stderr); }
   if (s->downq_head != s->downq_tail) {
     dlen = s->downq_len[s->downq_head]; memcpy(down, s->downq[s->downq_head], dlen);
-    s->downq_head = (s->downq_head + 1) % 256;
+    s->downq_head = (s->downq_head + 1) % 512;
   } else { down[0] = cid >> 8; down[1] = cid; down[2] = VAY_WIRE_KCP; dlen = 3; }
   if (s->downq_head != s->downq_tail || ikcp_waitsnd(s->kcp) > 0) down[2] |= VAY_WIRE_MORE;
-  char b32[VAY_B32_MAX + 1]; if (vay_b32_encode(down, dlen, b32, sizeof b32) < 0) return;
+  char b32[VAY_DOWN_B32_MAX + 1]; if (vay_b32_encode(down, dlen, b32, sizeof b32) < 0) return;
   uint8_t resp[2048]; int rlen = vay_dns_naptr_response(pkt, n, qend, b32, resp, sizeof resp);
   if (rlen > 0) sendto(G->dns_fd, resp, rlen, 0, (struct sockaddr *)&from, flen);
 }
-static void on_query(void) { for (int i = 0; i < 64; i++) on_query_one(); }
+static void on_query(void) { for (int i = 0; i < 96; i++) on_query_one(); }
 static void on_signal(int sig) { (void)sig; stop_flag = 1; }
 int main(int argc, char **argv) {
   const char *domain = NULL, *psk_hex = NULL, *bind_addr = "0.0.0.0"; int port = 5353;
@@ -221,7 +221,7 @@ int main(int argc, char **argv) {
   if (bind(srv.dns_fd, (struct sockaddr *)&addr, sizeof addr) < 0) { perror("bind"); return 1; }
   set_nonblock(srv.dns_fd);
   signal(SIGINT, on_signal); signal(SIGTERM, on_signal); signal(SIGPIPE, SIG_IGN);
-  fprintf(stderr, "[vaydns] server domain=%s port=%d qtype=NAPTR mtu=%d udp=murni\n", domain, port, VAY_KCP_MTU);
+  fprintf(stderr, "[vaydns] server domain=%s port=%d qtype=NAPTR mtu=%d udp=murni\n", domain, port, VAY_KCP_MTU_DOWN);
   while (!stop_flag) {
     struct pollfd pf[1 + MAX_SESSIONS * (MAX_STREAMS + MAX_UDP_FLOWS)];
     int si[1 + MAX_SESSIONS * (MAX_STREAMS + MAX_UDP_FLOWS)], ti[1 + MAX_SESSIONS * (MAX_STREAMS + MAX_UDP_FLOWS)], np = 0;
@@ -232,7 +232,7 @@ int main(int argc, char **argv) {
         stream *st = &s->streams[j]; if (st->fd < 0) continue;
         short ev = 0;
         if (st->connecting) ev |= POLLOUT;
-        else { if (ikcp_waitsnd(s->kcp) <= 128) ev |= POLLIN; if (st->out_len > st->out_off) ev |= POLLOUT; }
+        else { if (ikcp_waitsnd(s->kcp) <= 384) ev |= POLLIN; if (st->out_len > st->out_off) ev |= POLLOUT; }
         pf[np] = (struct pollfd){st->fd, ev, 0}; si[np] = i; ti[np] = j; np++;
       }
       for (int j = 0; j < MAX_UDP_FLOWS; j++) {
