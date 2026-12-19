@@ -72,7 +72,7 @@ uint8_t resp[1024];int rl=vay_dns_naptr_response(q,qlen,qend,b32,resp,sizeof res
 CHECK(rl>qlen,"dns respons naptr");
 CHECK(resp[qend+6]==0&&resp[qend+7]==0&&resp[qend+8]==0&&resp[qend+9]==0,"naptr ttl0");
 char got[256];int gl=vay_dns_parse_naptr(resp,rl,got,sizeof got);
-CHECK(gl==bl&&!memcmp(got,b32,bl),"naptr regexp roundtrip");
+CHECK(gl==bl&&!memcmp(got,b32,bl),"naptr regexp roundtrip");uint8_t down[VAY_DOWN_WIRE_MAX];for(int i=0;i<VAY_DOWN_WIRE_MAX;i++)down[i]=(uint8_t)(i*7+3);char db32[VAY_DOWN_B32_MAX+1];int dbl=vay_b32_encode(down,sizeof down,db32,sizeof db32);CHECK(dbl==VAY_DOWN_B32_MAX,"downstream b32 248");int drl=vay_dns_naptr_response(q,qlen,qend,db32,resp,sizeof resp);CHECK(drl>0&&drl<=512,"downstream naptr <=512");char dgot[VAY_DOWN_B32_MAX+1];int dgl=vay_dns_parse_naptr(resp,drl,dgot,sizeof dgot);CHECK(dgl==dbl&&!memcmp(dgot,db32,dbl),"downstream naptr roundtrip");uint8_t dback[VAY_DOWN_WIRE_MAX];int ddl=vay_b32_decode(dgot,dgl,dback,sizeof dback);CHECK(ddl==VAY_DOWN_WIRE_MAX&&!memcmp(dback,down,sizeof down),"downstream wire155 roundtrip");
 printf(fails?"SELFTEST GAGAL %d\n":"SELFTEST LULUS\n",fails);
 return fails?1:0;
 }
