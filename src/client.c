@@ -213,7 +213,7 @@ static void pacer(client *c, uint64_t now) { static uint64_t last_stat; if (now 
     }
     send_dns(c, wire, (size_t)wlen, now);
   }
-  int active = c->upq_head != c->upq_tail || ikcp_waitsnd(c->kcp) > 0;
+  if (!c->edns_off && c->handshake && c->last_down && now - c->last_down > 3000 && (c->down_more || ikcp_waitsnd(c->kcp) > 0)) { c->edns_off = 1; fprintf(stderr, "[edns] downstream macet >3 dtk, fallback NAPTR legacy ringan\n"); } int active = c->upq_head != c->upq_tail || ikcp_waitsnd(c->kcp) > 0;
   for (int i = 0; i < MAX_STREAMS; i++) if (c->streams[i].fd > 0 && c->streams[i].state >= 3) active = 1; for (int i = 0; i < MAX_STREAMS; i++) if (c->streams[i].fd > 0 && c->streams[i].state >= 3) active = 1; int hot = c->down_more || (active && c->last_send && now - c->last_send < 3000) || (c->last_down && now - c->last_down < 2000) || c->upq_head != c->upq_tail || ikcp_waitsnd(c->kcp) > 0; uint64_t interval = hot ? 1 : (active ? 2 : 500); int refill = hot ? 24 : (active ? 8 : 1); int due = now - c->last_poll >= interval;
   for (int n = 0; n < refill && c->inflight < MAX_INFLIGHT && due && pacer_take(c, now); n++) {
     c->last_poll = now;

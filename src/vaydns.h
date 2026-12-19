@@ -103,6 +103,8 @@ int vay_wire_from_qname(const char *qname, const char *domain,
 #define VAY_KCP_MTU_DOWN 212
 #define VAY_KCP_MTU_DOWN_NAPTR 152
 #define VAY_DOWN_WIRE_MAX 960
+/* 128 by.U/8.8.8.8: EDNS 1232 multi-RR hilang, DATA macet. NAPTR ringan: satu RR, DNS <=512. */
+#define VAY_NAPTR_RESP_MAX 512
 #define VAY_DOWN_B32_MAX 248
 #define VAY_AAAA_RECORD_MAX 16
 #define VAY_KCP_WND 192
