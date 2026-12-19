@@ -178,12 +178,14 @@ static void on_query_one(void) {
   char qname[1024]; uint16_t qtype = 0; size_t qend = 0;
   if (vay_dns_parse_question(pkt, n, qname, sizeof qname, &qtype, &qend) < 0) return;
   if (qtype != VAY_QTYPE_NAPTR) return;
-  uint8_t wire[VAY_WIRE_MAX]; int wlen = vay_wire_from_qname(qname, G->domain, wire, sizeof wire);
+  uint8_t wire[VAY_QUERY_WIRE_MAX]; int wlen = vay_wire_from_qname(qname, G->domain, wire, sizeof wire);
   if (wlen < 2) return;
+  /* Buang nonce seq32 client (qname unik anti-cache resolver). */
+  if (wlen >= 7 && (wire[2] & VAY_WIRE_NONCE)) { wlen -= 4; wire[2] &= ~VAY_WIRE_NONCE; }
   uint16_t cid = ((uint16_t)wire[0] << 8) | wire[1];
   uint64_t now = vay_now_ms();
   session *s = session_for(cid, now); if (!s) return;
-  int type = wlen >= 3 ? wire[2] : VAY_WIRE_KCP;
+  int type = wlen >= 3 ? (wire[2] & VAY_WIRE_TYPE_MASK) : VAY_WIRE_KCP;
   if (type == VAY_WIRE_KCP && wlen > 3) { ikcp_input(s->kcp, (const char *)wire + 3, wlen - 3); drain_kcp(s); static uint64_t last_stat; if (now - last_stat > 5000) { last_stat = now; fprintf(stderr, "[stat] server downq=%d waitsnd=%d hs=%d", (s->downq_tail - s->downq_head + 256) % 256, ikcp_waitsnd(s->kcp), s->handshake); fputc(10, stderr); } }
   else if (type == VAY_WIRE_UDP) on_udp_wire(s, wire, wlen, now);
   ikcp_update(s->kcp, (IUINT32)now); for (int j = 0; j < MAX_STREAMS; j++) { stream *st = &s->streams[j]; if (st->fd >= 0 && st->connecting && now > st->connect_deadline) { st->connecting = 0; if (!retry_open(s, st, "connect timeout")) { send_frame(s, st->id, VAY_F_OPEN_FAIL, NULL, 0); close_stream(s, st, 0); } } }
@@ -192,6 +194,7 @@ static void on_query_one(void) {
     dlen = s->downq_len[s->downq_head]; memcpy(down, s->downq[s->downq_head], dlen);
     s->downq_head = (s->downq_head + 1) % 256;
   } else { down[0] = cid >> 8; down[1] = cid; down[2] = VAY_WIRE_KCP; dlen = 3; }
+  if (s->downq_head != s->downq_tail || ikcp_waitsnd(s->kcp) > 0) down[2] |= VAY_WIRE_MORE;
   char b32[VAY_B32_MAX + 1]; if (vay_b32_encode(down, dlen, b32, sizeof b32) < 0) return;
   uint8_t resp[2048]; int rlen = vay_dns_naptr_response(pkt, n, qend, b32, resp, sizeof resp);
   if (rlen > 0) sendto(G->dns_fd, resp, rlen, 0, (struct sockaddr *)&from, flen);
