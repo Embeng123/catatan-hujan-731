@@ -40,45 +40,14 @@ static int queue_down(session *s, const uint8_t *wire, int len) {
   memcpy(s->downq[s->downq_tail], wire, len); s->downq_len[s->downq_tail] = len; s->downq_tail = next; return 0;
 }
 static int downq_count(session *s){ return (s->downq_tail-s->downq_head+512)%512; }
-static int downq_pop_at(session *s, int off, uint8_t *wire){
-  int cnt=downq_count(s); if(off<0||off>=cnt) return -1;
-  int idx=(s->downq_head+off)%512; int len=s->downq_len[idx];
-  memcpy(wire,s->downq[idx],(size_t)len);
-  for(int i=off;i+1<cnt;i++){
-    int a=(s->downq_head+i)%512; int b=(s->downq_head+i+1)%512;
-    memcpy(s->downq[a],s->downq[b],(size_t)s->downq_len[b]); s->downq_len[a]=s->downq_len[b];
-  }
-  s->downq_tail=(s->downq_tail+511)%512;
+/* Downstream format lama #108: satu wire kepala antrean per respons,
+ * tanpa packing/skipping, agar urutan segmen KCP tidak berubah. */
+static int downq_pop(session *s, uint8_t *wire) {
+  if (downq_count(s) == 0) return 0;
+  int len = s->downq_len[s->downq_head];
+  memcpy(wire, s->downq[s->downq_head], (size_t)len);
+  s->downq_head = (s->downq_head + 1) % 512;
   return len;
-}
-/* Satu respons: segmen pertama yang muat budget (kepala bulk yang tidak
- * muat di respons query upstream dilewati segmen kecil/ACK di belakangnya),
- * lalu pak segmen KCP kecil berikutnya sampai budget penuh. */
-static int build_down_wire(session *s, int budget, uint8_t *wire){
-  int cnt=downq_count(s); if(cnt==0||budget<3) return 0;
-  int pick=-1;
-  for(int i=0;i<cnt&&i<64;i++){
-    int idx=(s->downq_head+i)%512;
-    if(s->downq_len[idx]<=budget){ pick=i; break; }
-  }
-  if(pick<0) return 0;
-  int wlen=downq_pop_at(s,pick,wire);
-  if(wlen<3) return 0;
-  if((wire[2]&VAY_WIRE_TYPE_MASK)==VAY_WIRE_KCP){
-    for(;;){
-      cnt=downq_count(s); pick=-1;
-      for(int i=0;i<cnt&&i<64;i++){
-        int idx=(s->downq_head+i)%512; int l=s->downq_len[idx];
-        if(l>=3&&(s->downq[idx][2]&VAY_WIRE_TYPE_MASK)==VAY_WIRE_KCP&&wlen+(l-3)<=budget){ pick=i; break; }
-      }
-      if(pick<0) break;
-      uint8_t extra[VAY_DOWN_WIRE_MAX]; int elen=downq_pop_at(s,pick,extra);
-      if(elen<3) break;
-      memcpy(wire+wlen,extra+3,(size_t)(elen-3)); wlen+=elen-3;
-    }
-  }
-  if(downq_count(s)>0) wire[2]|=VAY_WIRE_MORE;
-  return wlen;
 }
 static int kcp_output(const char *buf, int len, ikcpcb *kcp, void *user) {
   (void)kcp; session *s = user;
@@ -169,7 +138,7 @@ static session *session_for(uint16_t cid, uint64_t now, uint16_t qtype) {
   for (int i = 0; i < MAX_STREAMS; i++) s->streams[i].fd = -1;
   for (int i = 0; i < MAX_UDP_FLOWS; i++) s->udpflows[i].fd = -1;
   s->kcp = ikcp_create(cid, s); ikcp_setoutput(s->kcp, kcp_output);
-  ikcp_setmtu(s->kcp, qtype==VAY_QTYPE_AAAA?VAY_KCP_MTU_DOWN:VAY_KCP_MTU_DOWN_NAPTR); ikcp_nodelay(s->kcp, 1, 10, 2, 1); ikcp_wndsize(s->kcp, VAY_KCP_WND, VAY_KCP_WND);
+  ikcp_setmtu(s->kcp, VAY_KCP_MTU_DOWN); ikcp_nodelay(s->kcp, 1, 10, 2, 1); ikcp_wndsize(s->kcp, VAY_KCP_WND, VAY_KCP_WND);
   s->kcp->rx_minrto = 200;
   return s;
 }
@@ -220,7 +189,7 @@ static void on_query_one(void) {
   if (n <= 0) return;
   char qname[1024]; uint16_t qtype = 0; size_t qend = 0;
   if (vay_dns_parse_question(pkt, n, qname, sizeof qname, &qtype, &qend) < 0) return;
-  if (qtype != VAY_QTYPE_AAAA && qtype != VAY_QTYPE_NAPTR) return;
+  if (qtype != VAY_QTYPE_NAPTR) return;
   uint8_t wire[VAY_QUERY_WIRE_MAX]; int wlen = vay_wire_from_qname(qname, G->domain, wire, sizeof wire);
   if (wlen < 2) return;
   /* Buang nonce seq32 client (qname unik anti-cache resolver). */
@@ -233,13 +202,13 @@ static void on_query_one(void) {
   else if (type == VAY_WIRE_UDP) on_udp_wire(s, wire, wlen, now);
   ikcp_update(s->kcp, (IUINT32)now); for (int j = 0; j < MAX_STREAMS; j++) { stream *st = &s->streams[j]; if (st->fd >= 0 && st->connecting && now > st->connect_deadline) { st->connecting = 0; if (!retry_open(s, st, "connect timeout")) { send_frame(s, st->id, VAY_F_OPEN_FAIL, NULL, 0); close_stream(s, st, 0); } } }
   ikcp_flush(s->kcp); uint8_t down[VAY_DOWN_WIRE_MAX]; int dlen; static uint64_t last_stat2; if (now - last_stat2 > 5000) { last_stat2 = now; fprintf(stderr, "[stat] serverpoll wlen=%d downq=%d waitsnd=%d kcpin=%zu txctr=%llu cid=%u hs=%d", wlen, (s->downq_tail - s->downq_head + 512) % 512, ikcp_waitsnd(s->kcp), s->kcp_in_len, (unsigned long long)s->tx_counter, s->client_id, s->handshake); fputc(10, stderr); }
-  int edns = qtype == VAY_QTYPE_NAPTR && vay_dns_query_has_edns(pkt, (size_t)n, qend); int budget = qtype == VAY_QTYPE_AAAA ? vay_dns_aaaa_budget(qend) : vay_dns_naptr_budget(qend, edns);
-  dlen = build_down_wire(s, budget, down);
+  dlen = downq_pop(s, down);
   if (dlen == 0) { down[0] = cid >> 8; down[1] = cid; down[2] = VAY_WIRE_KCP; dlen = 3; }
   if (downq_count(s) > 0 || ikcp_waitsnd(s->kcp) > 0) down[2] |= VAY_WIRE_MORE;
-  uint8_t resp[2048]; int rlen;
-  if (qtype == VAY_QTYPE_AAAA) rlen = vay_dns_aaaa_response(pkt, (size_t)n, qend, down, (size_t)dlen, resp, sizeof resp);
-  else if (edns) rlen = vay_dns_naptr_response_b64(pkt, (size_t)n, qend, down, (size_t)dlen, resp, sizeof resp); else { char b32[VAY_DOWN_B32_MAX + 1]; if (vay_b32_encode(down, (size_t)dlen, b32, sizeof b32) < 0) return; rlen = vay_dns_naptr_response(pkt, (size_t)n, qend, b32, resp, sizeof resp); }
+  char b32[VAY_DOWN_B32_MAX + 1];
+  if (vay_b32_encode(down, (size_t)dlen, b32, sizeof b32) < 0) return;
+  uint8_t resp[2048];
+  int rlen = vay_dns_naptr_response(pkt, (size_t)n, qend, b32, resp, sizeof resp);
   if (rlen > 0) sendto(G->dns_fd, resp, rlen, 0, (struct sockaddr *)&from, flen);
 }
 static void on_query(void) { for (int i = 0; i < 96; i++) on_query_one(); }
@@ -264,7 +233,7 @@ int main(int argc, char **argv) {
   if (bind(srv.dns_fd, (struct sockaddr *)&addr, sizeof addr) < 0) { perror("bind"); return 1; }
   set_nonblock(srv.dns_fd);
   signal(SIGINT, on_signal); signal(SIGTERM, on_signal); signal(SIGPIPE, SIG_IGN);
-  fprintf(stderr, "[vaydns] server domain=%s port=%d qtype=NAPTR-edns1232/legacy/AAAA-lama mtu=%d udp=murni\n", domain, port, VAY_KCP_MTU_DOWN);
+  fprintf(stderr, "[vaydns] server domain=%s port=%d qtype=NAPTR-legacy108 mtu=%d udp=murni\n", domain, port, VAY_KCP_MTU_DOWN);
   while (!stop_flag) {
     struct pollfd pf[1 + MAX_SESSIONS * (MAX_STREAMS + MAX_UDP_FLOWS)];
     int si[1 + MAX_SESSIONS * (MAX_STREAMS + MAX_UDP_FLOWS)], ti[1 + MAX_SESSIONS * (MAX_STREAMS + MAX_UDP_FLOWS)], np = 0;

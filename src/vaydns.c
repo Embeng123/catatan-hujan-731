@@ -220,12 +220,12 @@ static int put_name(const char *name, uint8_t *out, size_t cap){
     if(!dot) break; p=dot+1; }
   if(o>=cap) return -1; out[o++]=0; return (int)o;
 }
-int vay_dns_query_edns(uint16_t id, const char *qname, int edns1232, uint8_t *out, size_t cap){
+static int vay_dns_query_edns(uint16_t id, const char *qname, int edns1232, uint8_t *out, size_t cap){
   if(cap<17) return -1; memset(out,0,12);
   out[0]=id>>8; out[1]=id; out[2]=0x01; out[5]=1;
   int n=put_name(qname,out+12,cap-12); if(n<0) return -1;
   size_t o=12+(size_t)n; if(o+4>cap) return -1;
-  out[o]=0; out[o+1]=VAY_QTYPE_NAPTR; out[o+2]=0; out[o+3]=1; o+=4; if(edns1232){if(o+11>cap)return -1;out[11]=1;out[o++]=0;out[o++]=0;out[o++]=41;out[o++]=VAY_EDNS_UDP_SIZE>>8;out[o++]=VAY_EDNS_UDP_SIZE&255;out[o++]=0;out[o++]=0;out[o++]=0;out[o++]=0;out[o++]=0;out[o++]=0;} return (int)o;
+  out[o]=0; out[o+1]=VAY_QTYPE_NAPTR; out[o+2]=0; out[o+3]=1; o+=4;  return (int)o;
 }
 static int skip_name(const uint8_t *pkt, size_t len, size_t off){
   while(off<len){ uint8_t n=pkt[off]; if(!n) return (int)(off+1);
@@ -283,156 +283,12 @@ int vay_dns_parse_naptr(const uint8_t *pkt, size_t len, char *b32, size_t cap){
   }
   return -1;
 }
-int vay_dns_query(uint16_t id,const char *qname,uint8_t *out,size_t cap){return vay_dns_query_edns(id,qname,1,out,cap);}
-int vay_dns_query_has_edns(const uint8_t *pkt,size_t len,size_t qend){if(!pkt||qend+11>len)return 0;if(((pkt[10]<<8)|pkt[11])<1)return 0;const uint8_t *o=pkt+qend;if(o[0]!=0||o[1]!=0||o[2]!=41)return 0;return ((o[3]<<8)|o[4])>=VAY_EDNS_UDP_SIZE;}
-int vay_dns_naptr_budget(size_t qend, int edns1232) {
-  if (!edns1232) return 3 + VAY_KCP_MTU_DOWN_NAPTR;
-  if (qend + 11 >= VAY_NAPTR_RESP_MAX) return 3;
-  size_t avail = VAY_NAPTR_RESP_MAX - 11 - qend;
-  for (int w = VAY_NAPTR_CHUNK_MAX; w >= 3; w--) {
-    size_t cost = 24 + (size_t)((w + 2) / 3 * 4);
-    if (cost <= avail) return w;
-  }
-  return 3;
-}
-int vay_dns_aaaa_budget(size_t qend){
-  if(qend>=512) return 0;
-  size_t rec=(512-qend)/28; if(rec>VAY_AAAA_RECORD_MAX) rec=VAY_AAAA_RECORD_MAX;
-  if(rec==0) return 0;
-  return (int)(14+(rec-1)*15);
-}
-static const char B64[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-static int b64_encode(const uint8_t *in, size_t len, char *out, size_t cap) {
-  size_t o = 0;
-  for (size_t i = 0; i < len; i += 3) {
-    int rem = (int)(len - i); if (rem > 3) rem = 3;
-    uint32_t v = (uint32_t)in[i] << 16;
-    if (rem > 1) v |= (uint32_t)in[i + 1] << 8;
-    if (rem > 2) v |= in[i + 2];
-    if (o + 5 > cap) return -1;
-    out[o++] = B64[(v >> 18) & 63]; out[o++] = B64[(v >> 12) & 63];
-    out[o++] = rem > 1 ? B64[(v >> 6) & 63] : '=';
-    out[o++] = rem > 2 ? B64[v & 63] : '=';
-  }
-  if (o >= cap) return -1; out[o] = 0; return (int)o;
-}
-static int b64_val(char c) {
-  if (c >= 'A' && c <= 'Z') return c - 'A';
-  if (c >= 'a' && c <= 'z') return 26 + c - 'a';
-  if (c >= '0' && c <= '9') return 52 + c - '0';
-  if (c == '+') return 62;
-  if (c == '/') return 63;
-  return -1;
-}
-static int b64_decode(const char *in, size_t len, uint8_t *out, size_t cap) {
-  if (len % 4) return -1;
-  size_t o = 0;
-  for (size_t i = 0; i < len; i += 4) {
-    int pad = 0; uint32_t v = 0;
-    for (int j = 0; j < 4; j++) {
-      char c = in[i + j];
-      if (c == '=') { pad++; v <<= 6; }
-      else { if (pad) return -1; int x = b64_val(c); if (x < 0) return -1; v = (v << 6) | (uint32_t)x; }
-    }
-    if (pad > 2 || (pad && i + 4 != len)) return -1;
-    if (o + 3 - pad > cap) return -1;
-    out[o++] = (uint8_t)(v >> 16);
-    if (pad < 2) out[o++] = (uint8_t)(v >> 8);
-    if (pad < 1) out[o++] = (uint8_t)v;
-  }
-  return (int)o;
-}
-int vay_dns_naptr_response_b64(const uint8_t *query, size_t qlen, size_t qend, const uint8_t *wire, size_t wlen, uint8_t *out, size_t cap) {
-  if (!query || !wire || !out || qlen < qend || qend < 12 || wlen > VAY_DOWN_WIRE_MAX) return -1;
-  int chunks = wlen ? (int)((wlen + VAY_NAPTR_CHUNK_MAX - 1) / VAY_NAPTR_CHUNK_MAX) : 1;
-  if (cap < qend + (size_t)chunks * 300 + 11) return -1;
-  memcpy(out, query, qend);
-  out[2] = 0x85; out[3] = 0x80;
-  out[6] = (uint8_t)(chunks >> 8); out[7] = (uint8_t)chunks;
-  out[8] = out[9] = 0; out[10] = 0; out[11] = 1;
-  size_t o = qend;
-  for (int i = 0; i < chunks; i++) {
-    size_t off = (size_t)i * VAY_NAPTR_CHUNK_MAX;
-    size_t clen = wlen > off ? wlen - off : 0;
-    if (clen > VAY_NAPTR_CHUNK_MAX) clen = VAY_NAPTR_CHUNK_MAX;
-    char b64[256]; int bl = b64_encode(wire + off, clen, b64, sizeof b64);
-    if (bl < 0) return -1;
-    out[o++] = 0xc0; out[o++] = 0x0c;
-    out[o++] = 0; out[o++] = VAY_QTYPE_NAPTR; out[o++] = 0; out[o++] = 1;
-    out[o++] = 0; out[o++] = 0; out[o++] = 0; out[o++] = 0;
-    int rdlen = 12 + bl;
-    out[o++] = (uint8_t)(rdlen >> 8); out[o++] = (uint8_t)rdlen;
-    out[o++] = (uint8_t)(i >> 8); out[o++] = (uint8_t)i;
-    out[o++] = 0; out[o++] = 0;
-    out[o++] = 1; out[o++] = 'u';
-    out[o++] = 0;
-    out[o++] = (uint8_t)(3 + bl); out[o++] = '!'; out[o++] = '!';
-    memcpy(out + o, b64, (size_t)bl); o += (size_t)bl;
-    out[o++] = '!'; out[o++] = 0;
-  }
-  out[o++] = 0; out[o++] = 0; out[o++] = 41;
-  out[o++] = VAY_NAPTR_RESP_MAX >> 8; out[o++] = VAY_NAPTR_RESP_MAX & 255;
-  out[o++] = 0; out[o++] = 0; out[o++] = 0; out[o++] = 0; out[o++] = 0; out[o++] = 0;
-  return (int)o;
-}
-int vay_dns_aaaa_response(const uint8_t *query, size_t qlen, size_t qend,
-                          const uint8_t *wire, size_t wlen, uint8_t *out, size_t cap){
-  if(!query||!wire||!out||qend>qlen||wlen<3||wlen>VAY_DOWN_WIRE_MAX) return -1;
-  size_t rec=wlen<=14?1:1+(wlen-14+14)/15;
-  if(rec>VAY_AAAA_RECORD_MAX||qend+rec*28>512||qend+rec*28>cap) return -1;
-  memcpy(out,query,qend);
-  out[2]=0x85; out[3]=0x80;
-  out[6]=(uint8_t)(rec>>8); out[7]=(uint8_t)rec;
-  out[8]=out[9]=out[10]=out[11]=0;
-  size_t o=qend;
-  for(size_t i=0;i<rec;i++){
-    out[o++]=0xc0; out[o++]=0x0c;
-    out[o++]=0; out[o++]=VAY_QTYPE_AAAA;
-    out[o++]=0; out[o++]=1;
-    out[o++]=0; out[o++]=0; out[o++]=0; out[o++]=0;
-    out[o++]=0; out[o++]=16;
-    uint8_t *rd=out+o; memset(rd,0,16); rd[0]=(uint8_t)(0x20+i);
-    size_t off=i==0?0:14+(i-1)*15;
-    size_t room=i==0?14:15;
-    size_t n=wlen>off?wlen-off:0; if(n>room) n=room;
-    if(i==0){ rd[1]=(uint8_t)wlen; memcpy(rd+2,wire,n); }
-    else memcpy(rd+1,wire+off,n);
-    o+=16;
-  }
-  return (int)o;
-}
-static int parse_naptr_multi(const uint8_t *pkt,size_t len,uint8_t *wire,size_t cap){if(!pkt||!wire||len<12)return-1;int qd=(pkt[4]<<8)|pkt[5],an=(pkt[6]<<8)|pkt[7];size_t off=12;for(int i=0;i<qd;i++){off=skip_name(pkt,len,off);if(off==(size_t)-1||off+4>len)return-1;off+=4;}uint8_t tmp[VAY_DOWN_WIRE_MAX];int lens[8];int seen=0,maxord=-1;for(int i=0;i<8;i++)lens[i]=-1;for(int i=0;i<an;i++){off=skip_name(pkt,len,off);if(off==(size_t)-1||off+10>len)return-1;int type=(pkt[off]<<8)|pkt[off+1];int rdlen=(pkt[off+8]<<8)|pkt[off+9];size_t rd=off+10;if(rd+(size_t)rdlen>len)return-1;if(type==VAY_QTYPE_NAPTR){if(rdlen<7)return-1;int order=(pkt[rd]<<8)|pkt[rd+1];size_t p=rd+4,end=rd+(size_t)rdlen;const uint8_t *strs[3];int slens[3];for(int s=0;s<3;s++){if(p>=end)return-1;int sl=pkt[p++];if(p+(size_t)sl>end)return-1;strs[s]=pkt+p;slens[s]=sl;p+=(size_t)sl;}if(p>=end||pkt[end-1]!=0)return-1;const uint8_t *re=strs[2];int rl=slens[2];if(rl>=3&&re[0]=='!'&&re[1]=='!'&&re[rl-1]=='!'){if(order>=8||(seen&(1<<order)))return-1;int n=b64_decode((const char*)re+2,(size_t)rl-3,tmp+(size_t)order*VAY_NAPTR_CHUNK_MAX,VAY_NAPTR_CHUNK_MAX);if(n<0)return-1;lens[order]=n;seen|=1<<order;if(order>maxord)maxord=order;}else if(rl>=7&&re[0]=='!'&&re[5]=='!'&&re[rl-1]=='!'){return vay_b32_decode((const char*)re+6,(size_t)rl-7,wire,cap);}else return-1;}off=rd+(size_t)rdlen;}if(maxord<0)return-1;size_t total=0;for(int i=0;i<=maxord;i++){if(lens[i]<0)return-1;if(i<maxord&&lens[i]!=VAY_NAPTR_CHUNK_MAX)return-1;total+=(size_t)lens[i];}if(total>cap)return-1;memcpy(wire,tmp,total);return(int)total;}
+int vay_dns_query(uint16_t id,const char *qname,uint8_t *out,size_t cap){return vay_dns_query_edns(id,qname,0,out,cap);}
 int vay_dns_parse_down(const uint8_t *pkt, size_t len, uint8_t *wire, size_t cap){
-  if(!pkt||!wire||len<12) return -1;
-  int qd=(pkt[4]<<8)|pkt[5]; int an=(pkt[6]<<8)|pkt[7];
-  size_t off=12;
-  for(int i=0;i<qd;i++){ int n=skip_name(pkt,len,off); if(n<0||(size_t)n+4>len) return -1; off=(size_t)n+4; }
-  uint8_t tmp[VAY_DOWN_WIRE_MAX]; memset(tmp,0,sizeof tmp);
-  int got=0,seen=0; size_t wlen=0;
-  for(int i=0;i<an;i++){
-    int n=skip_name(pkt,len,off); if(n<0) return -1; off=(size_t)n;
-    if(off+10>len) return -1;
-    int type=(pkt[off]<<8)|pkt[off+1]; int rdlen=(pkt[off+8]<<8)|pkt[off+9]; off+=10;
-    if(off+(size_t)rdlen>len) return -1;
-    if(type==VAY_QTYPE_AAAA&&rdlen==16){
-      const uint8_t *rd=pkt+off;
-      if(rd[0]<0x20||rd[0]>=0x20+VAY_AAAA_RECORD_MAX) return -1;
-      int idx=rd[0]-0x20; if(got&(1<<idx)) return -1; got|=1<<idx; seen++;
-      if(idx==0){ wlen=rd[1]; memcpy(tmp,rd+2,14); }
-      else memcpy(tmp+14+(idx-1)*15,rd+1,15);
-    }
-    off+=(size_t)rdlen;
-  }
-  if(seen){
-    if(!(got&1)||wlen<3||wlen>VAY_DOWN_WIRE_MAX||wlen>cap) return -1;
-    size_t rec=wlen<=14?1:1+(wlen-14+14)/15;
-    for(size_t i=0;i<rec;i++) if(!(got&(1<<(int)i))) return -1;
-    memcpy(wire,tmp,wlen); return (int)wlen;
-  }
-  return parse_naptr_multi(pkt,len,wire,cap); char b32[VAY_DOWN_B32_MAX+1];
-  int n=vay_dns_parse_naptr(pkt,len,b32,sizeof b32);
-  if(n<0) return -1;
-  return vay_b32_decode(b32,(size_t)n,wire,cap);
+  char b32[VAY_DOWN_B32_MAX + 1];
+  int bl = vay_dns_parse_naptr(pkt, len, b32, sizeof b32);
+  if (bl < 0) return -1;
+  return vay_b32_decode(b32, (size_t)bl, wire, cap);
 }
 int vay_qname_from_wire(const uint8_t *wire, size_t wlen, const char *domain,
                         char *out, size_t cap){

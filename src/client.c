@@ -15,7 +15,7 @@
 #include <sys/socket.h>
 #include <unistd.h>
 #define MAX_STREAMS 64
-#define MAX_INFLIGHT 32
+#define MAX_INFLIGHT 64
 static uint64_t stat_sent, stat_resp, stat_fail;
 #define MAX_UDP_FLOWS 64
 volatile sig_atomic_t vay_stop = 0; static int vay_running = 0;
@@ -31,7 +31,7 @@ typedef struct {
   uint8_t kcp_in[65536]; size_t kcp_in_len;
   uint8_t pending[262144]; size_t pending_len;
   uint8_t upq[512][VAY_WIRE_MAX]; int upq_len[512], upq_head, upq_tail;
-  int inflight; uint16_t query_id; uint32_t query_seq; uint64_t last_poll, last_send, last_down; int down_more; int edns_off; int bad_down;
+  int inflight; uint16_t query_id; uint32_t query_seq; uint64_t last_poll, last_send, last_down; int down_more;
   int64_t pacer_milli; uint64_t pacer_last;
 } client;
 static client *G;
@@ -142,8 +142,7 @@ static void on_udp_down(client *c, const uint8_t *wire, size_t wlen, uint64_t no
 static void on_dns_one(client *c, uint64_t now) {
   uint8_t pkt[2048]; ssize_t n = recv(c->dns_fd, pkt, sizeof pkt, 0); if (n <= 0) return;
   uint8_t wire[VAY_DOWN_WIRE_MAX]; int wlen = vay_dns_parse_down(pkt, (size_t)n, wire, sizeof wire);
-  if (n >= 3 && (pkt[2] & 2) && !c->edns_off) { c->edns_off = 1; fputs("edns1232 TC, fallback NAPTR legacy\n", stderr); } if (wlen < 3) { if (!c->edns_off && ++c->bad_down >= 8) { c->edns_off = 1; fputs("downstream rusak berulang, fallback NAPTR legacy\n", stderr); } } else c->bad_down = 0; if (wlen < 0) { stat_fail++; if (c->inflight > 0) c->inflight--; return; } stat_resp++;
-  if (wlen < 2) return;
+    if (wlen < 2) return;
   uint16_t cid = ((uint16_t)wire[0] << 8) | wire[1]; if (cid != c->client_id) { if (c->inflight > 0) c->inflight--; return; }
   if (c->inflight > 0) c->inflight--;
   if (wlen >= 3) { c->down_more = (wire[2] & VAY_WIRE_MORE) != 0; if (wlen > 3) c->last_down = now; } int type = wlen >= 3 ? (wire[2] & VAY_WIRE_TYPE_MASK) : VAY_WIRE_KCP;
@@ -195,7 +194,7 @@ static void send_dns(client *c, const uint8_t *wire, size_t wlen, uint64_t now) 
   uint32_t seq = ++c->query_seq; qwire[wlen] = seq >> 24; qwire[wlen + 1] = seq >> 16;
   qwire[wlen + 2] = seq >> 8; qwire[wlen + 3] = seq; wire = qwire; wlen += 4;
   if (vay_qname_from_wire(wire, wlen, c->domain, qname, sizeof qname) < 0) return;
-  uint8_t pkt[2048]; int n = vay_dns_query_edns(c->query_id++, qname, !c->edns_off, pkt, sizeof pkt);
+  uint8_t pkt[2048]; int n = vay_dns_query(c->query_id++, qname, pkt, sizeof pkt);
   if (n > 0 && sendto(c->dns_fd, pkt, n, 0, (struct sockaddr *)&c->resolver, sizeof c->resolver) > 0) { c->inflight++; stat_sent++; c->last_send = now; }
 }
 static void pacer(client *c, uint64_t now) { static uint64_t last_stat; if (now - last_stat > 5000) { last_stat = now; fprintf(stderr, "[stat] client inflight=%d upq=%d waitsnd=%d hs=%d milli=%lld kcpin=%zu rxctr=%llu sent=%llu resp=%llu fail=%llu", c->inflight, (c->upq_tail - c->upq_head + 512) % 512, ikcp_waitsnd(c->kcp), c->handshake, (long long)c->pacer_milli, c->kcp_in_len, (unsigned long long)c->rx_counter, (unsigned long long)stat_sent, (unsigned long long)stat_resp, (unsigned long long)stat_fail); fputc(10, stderr); }
@@ -213,8 +212,7 @@ static void pacer(client *c, uint64_t now) { static uint64_t last_stat; if (now 
     }
     send_dns(c, wire, (size_t)wlen, now);
   }
-  if (!c->edns_off && c->handshake && c->last_down && now - c->last_down > 3000 && (c->down_more || ikcp_waitsnd(c->kcp) > 0)) { c->edns_off = 1; fprintf(stderr, "[edns] downstream macet >3 dtk, fallback NAPTR legacy ringan\n"); } int active = c->upq_head != c->upq_tail || ikcp_waitsnd(c->kcp) > 0;
-  for (int i = 0; i < MAX_STREAMS; i++) if (c->streams[i].fd > 0 && c->streams[i].state >= 3) active = 1; for (int i = 0; i < MAX_STREAMS; i++) if (c->streams[i].fd > 0 && c->streams[i].state >= 3) active = 1; int hot = c->down_more || (active && c->last_send && now - c->last_send < 3000) || (c->last_down && now - c->last_down < 2000) || c->upq_head != c->upq_tail || ikcp_waitsnd(c->kcp) > 0; uint64_t interval = hot ? 1 : (active ? 2 : 500); int refill = hot ? 24 : (active ? 8 : 1); int due = now - c->last_poll >= interval;
+    for (int i = 0; i < MAX_STREAMS; i++) if (c->streams[i].fd > 0 && c->streams[i].state >= 3) active = 1; for (int i = 0; i < MAX_STREAMS; i++) if (c->streams[i].fd > 0 && c->streams[i].state >= 3) active = 1; int hot = c->down_more || (active && c->last_send && now - c->last_send < 3000) || (c->last_down && now - c->last_down < 2000) || c->upq_head != c->upq_tail || ikcp_waitsnd(c->kcp) > 0; uint64_t interval = hot ? 1 : (active ? 2 : 500); int refill = hot ? 24 : (active ? 8 : 1); int due = now - c->last_poll >= interval;
   for (int n = 0; n < refill && c->inflight < MAX_INFLIGHT && due && pacer_take(c, now); n++) {
     c->last_poll = now;
     uint8_t poll_wire[3] = {c->client_id >> 8, c->client_id, VAY_WIRE_KCP};

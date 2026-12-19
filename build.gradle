@@ -6,8 +6,8 @@ android {
     applicationId 'id.embeng.vaydns'
     minSdk 26
     targetSdk 34
-    versionCode 2
-    versionName '1.1-naptr-ringan'
+    versionCode 3
+    versionName '1.2-naptr-legacy108'
     ndk { abiFilters 'arm64-v8a', 'armeabi-v7a', 'x86_64' }
     externalNativeBuild { cmake { arguments '-DANDROID_STL=none' } }
   }
