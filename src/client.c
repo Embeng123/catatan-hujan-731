@@ -212,7 +212,7 @@ static void pacer(client *c, uint64_t now) { static uint64_t last_stat; if (now 
     }
     send_dns(c, wire, (size_t)wlen, now);
   }
-    for (int i = 0; i < MAX_STREAMS; i++) if (c->streams[i].fd > 0 && c->streams[i].state >= 3) active = 1; for (int i = 0; i < MAX_STREAMS; i++) if (c->streams[i].fd > 0 && c->streams[i].state >= 3) active = 1; int hot = c->down_more || (active && c->last_send && now - c->last_send < 3000) || (c->last_down && now - c->last_down < 2000) || c->upq_head != c->upq_tail || ikcp_waitsnd(c->kcp) > 0; uint64_t interval = hot ? 1 : (active ? 2 : 500); int refill = hot ? 24 : (active ? 8 : 1); int due = now - c->last_poll >= interval;
+    int active=0; for (int i = 0; i < MAX_STREAMS; i++) if (c->streams[i].fd > 0 && c->streams[i].state >= 3) active = 1; for (int i = 0; i < MAX_STREAMS; i++) if (c->streams[i].fd > 0 && c->streams[i].state >= 3) active = 1; int hot = c->down_more || (active && c->last_send && now - c->last_send < 3000) || (c->last_down && now - c->last_down < 2000) || c->upq_head != c->upq_tail || ikcp_waitsnd(c->kcp) > 0; uint64_t interval = hot ? 1 : (active ? 2 : 500); int refill = hot ? 24 : (active ? 8 : 1); int due = now - c->last_poll >= interval;
   for (int n = 0; n < refill && c->inflight < MAX_INFLIGHT && due && pacer_take(c, now); n++) {
     c->last_poll = now;
     uint8_t poll_wire[3] = {c->client_id >> 8, c->client_id, VAY_WIRE_KCP};
