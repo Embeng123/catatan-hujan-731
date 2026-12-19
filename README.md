@@ -4,7 +4,7 @@ Client dan server C gaya catatan hujan. Repo lama `kucing-oren-123` adalah backu
 
 ## Keputusan desain
 
-- Satu QTYPE saja: **AAAA (28)** multi-record. Tanpa TXT, tanpa NULL. Respons AAAA **TTL 0**. NAPTR lama hanya fallback untuk klien lama (server melayani sesuai QTYPE query, MTU downstream NAPTR tetap 152).
+- QTYPE utama **NAPTR (35) ringan multi-RR EDNS1232**, bukan AAAA. Tanpa TXT, tanpa NULL, tanpa raw binary/Fat RR. Tiap RR: ORDER=index chunk, PREFERENCE=0, FLAGS="u", SERVICES kosong, REGEXP="!!<base64>!", REPLACEMENT=root, **TTL 0**, chunk maksimum 189 byte (REGEXP maksimum 255 byte), budget dinamis agar respons <=1232 byte. Tanpa EDNS: fallback NAPTR legacy Base32 satu RR respons <=512. AAAA hanya diterima server untuk klien lama. Respons TC atau downstream rusak berulang mematikan EDNS di client untuk sesi itu.
 - Evaluasi QTYPE terbuka by.U (respons <=512, poll pendek): PTR paling ringan untuk satu record nama (wire sekitar155, payload KCP128, overhead rdata0), MX +2 byte, SRV +6 byte, NAPTR regexp sekitar +10 byte dan Base32; semuanya mentok satu nama 255 byte. AAAA satu record hanya 16 byte, tetapi multi-record raw tanpa Base32 membawa wire239/payload188 per RTT (+47% dari128) dengan efisiensi byte/payload mirip NAPTR. AAAA dipilih untuk kecepatan per RTT; PTR hanya menghemat sekitar12 byte/respons tanpa menambah payload.
 - ARQ TCP memakai **KCP matang `ikcp.c`/`ikcp.h`** dari skywind3000/kcp cabang `v1`, diambil `scripts/fetch-kcp.sh`.
 - Enkripsi **PSK ChaCha20-Poly1305**, bukan Noise pubkey. PSK 32 byte ditulis 64 hex.
@@ -13,7 +13,7 @@ Client dan server C gaya catatan hujan. Repo lama `kucing-oren-123` adalah backu
 - ClientID **2 byte** bawaan catatan hujan, sekaligus conv KCP.
 - Base32 lowercase, tanpa padding `=`, label QNAME **<=63**, server menggabung semua label sebelum domain tunnel lalu decode.
 - Query ID unik berurutan dari nilai awal acak.
-- **Shared pacer** client: semua query KCP+UDP+poll dibatasi **2000 PPS**, burst 128, maksimum 64 query terbang. Polling hot (flag MORE/data downstream <2 dtk/upstream antre/baru kirim upstream <3 dtk) refill sampai 24 poll per putaran pacer interval 1 ms; stream terbuka tanpa data refill 8 interval 2 ms; idle 500 ms.
+- **Shared pacer ringan** client: semua query KCP+UDP+poll dibatasi **900 PPS**, burst 32, maksimum 32 query terbang. Polling hot hanya bila flag MORE, upstream antre, atau KCP waitsnd>0: refill 12 interval 2 ms; stream aktif tanpa data refill 3 interval 8 ms; idle 1000 ms. Prioritas stream kecil/DNS dipertahankan: pengemasan downstream mendahulukan segmen kecil/ACK dan stream kecil tetap dibaca saat antrean KCP penuh.
 - **Nonce query**: tiap query client (poll, KCP, UDP) ditambah seq32 awal-acak (flag tipe 0x40), jadi QNAME selalu unik. Tanpa ini resolver rekursif (mis. 8.8.8.8 di by.U) bisa menyajikan poll identik dari cache/coalesce: downstream (mis. flight TLS 4 KB) berhenti di server walau OPEN/DATA upstream lolos, client timeout. Server membuang nonce; downstream flag 0x80 = masih ada antrean/unacked. APK dan binary server harus sama-sama diperbarui.
 
 ## Wire format v3
@@ -49,6 +49,10 @@ plain: flow_id u16be | frag_id u16be | frag_idx u8 | frag_cnt u8 | ip4 | port u1
 Counter UDP **4 byte eksplisit** per arah, jendela replay 64 di penerima. Fragmentasi ringan maksimum 32 fragmen, datagram maksimum 1440 byte, reassembly kedaluwarsa 5 detik, fragmen boleh datang acak urutan. `flow_id` 2 byte memetakan flow aplikasi ke socket UDP server per tujuan. Antrean wire bersama KCP dan UDP; KCP berhenti mengantre di atas 192 agar ruang UDP tersisa, segmen KCP yang tertahan dikirim ulang ARQ.
 
 Relay lokal client di `127.0.0.1:1081` (port SOCKS+1): header `src_ip4 | src_port | dst_ip4 | dst_port` + payload UDP aplikasi; balasan header dibalik. Android `VayVpnService` meneruskan UDP selain DNS ke relay ini dan menulis balasan ke TUN. UDP sebelum handshake selesai dibuang, aplikasi mengirim ulang; DNS tetap jalan lewat fallback relay.
+
+## Catatan lapangan by.U 8.8.8.8 (#114)
+
+Browser aman tetapi agak lemot, Telegram/Telegraph tidak kebuka. Perbaikan: TUN Android kini juga menangkap IPv6 (`fd00:7::2/128`, route `::/0`) dan menolaknya cepat (RST TCP, ICMPv6 unreachable UDP non-DNS) agar aplikasi fallback ke IPv4 lewat tunnel, bukan menunggu timeout di jaringan by.U. DNS aplikasi: query AAAA/SVCB/HTTPS dijawab NODATA lokal, query A di-cache sesuai TTL (maksimum 300 detik), query identik yang sedang berjalan digabung ke satu stream upstream, kegagalan upstream dijawab SERVFAIL cepat. TCP downstream disegmentasi maksimum 1200 byte dan menghormati receive window aplikasi, menggantikan penulisan paket sampai 8192 byte ke TUN MTU 1500. QTYPE tunnel kembali NAPTR ringan EDNS1232 (bukan AAAA), polling diringankan, prioritas stream kecil/DNS dipertahankan. Verifikasi lapangan tetap perlu dilakukan dengan APK dan server build baru di by.U; tidak ada deploy otomatis.
 
 Catatan keamanan: segmen KCP di datagram tidak terautentikasi, jadi pihak yang tahu domain dan ClientID dapat mencoba mengganggu state KCP, tetapi tidak dapat membuat frame valid tanpa PSK karena record AEAD di atas stream. Datagram UDP murni terautentikasi AEAD dan anti-replay. ClientID acak 2 byte bukan rahasia.
 
