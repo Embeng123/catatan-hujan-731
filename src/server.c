@@ -233,7 +233,7 @@ static void on_query_one(void) {
   else if (type == VAY_WIRE_UDP) on_udp_wire(s, wire, wlen, now);
   ikcp_update(s->kcp, (IUINT32)now); for (int j = 0; j < MAX_STREAMS; j++) { stream *st = &s->streams[j]; if (st->fd >= 0 && st->connecting && now > st->connect_deadline) { st->connecting = 0; if (!retry_open(s, st, "connect timeout")) { send_frame(s, st->id, VAY_F_OPEN_FAIL, NULL, 0); close_stream(s, st, 0); } } }
   ikcp_flush(s->kcp); uint8_t down[VAY_DOWN_WIRE_MAX]; int dlen; static uint64_t last_stat2; if (now - last_stat2 > 5000) { last_stat2 = now; fprintf(stderr, "[stat] serverpoll wlen=%d downq=%d waitsnd=%d kcpin=%zu txctr=%llu cid=%u hs=%d", wlen, (s->downq_tail - s->downq_head + 512) % 512, ikcp_waitsnd(s->kcp), s->kcp_in_len, (unsigned long long)s->tx_counter, s->client_id, s->handshake); fputc(10, stderr); }
-  int budget = qtype == VAY_QTYPE_AAAA ? vay_dns_aaaa_budget(qend) : 3 + VAY_KCP_MTU_DOWN_NAPTR;
+  int edns = qtype == VAY_QTYPE_NAPTR && vay_dns_query_has_edns(pkt, (size_t)n, qend); int budget = qtype == VAY_QTYPE_AAAA ? vay_dns_aaaa_budget(qend) : vay_dns_naptr_budget(qend, edns);
   dlen = build_down_wire(s, budget, down);
   if (dlen == 0) { down[0] = cid >> 8; down[1] = cid; down[2] = VAY_WIRE_KCP; dlen = 3; }
   if (downq_count(s) > 0 || ikcp_waitsnd(s->kcp) > 0) down[2] |= VAY_WIRE_MORE;
