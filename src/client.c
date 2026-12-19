@@ -7,6 +7,7 @@
 #include <netdb.h>
 #include <netinet/in.h>
 #include <poll.h>
+#include <sys/ioctl.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -35,6 +36,7 @@ typedef struct {
 } client;
 static client *G;
 static void set_nonblock(int fd) { int f = fcntl(fd, F_GETFL, 0); fcntl(fd, F_SETFL, f | O_NONBLOCK); }
+static int small_pending(int fd) { int n = 0; return ioctl(fd, FIONREAD, &n) == 0 && n > 0 && n <= 512; }
 static int queue_up(client *c, const uint8_t *wire, int len, int is_kcp) {
   int occ = (c->upq_tail - c->upq_head + 512) % 512;
   if (len > VAY_WIRE_MAX || occ >= 511) return -1;
@@ -139,9 +141,8 @@ static void on_udp_down(client *c, const uint8_t *wire, size_t wlen, uint64_t no
 }
 static void on_dns_one(client *c, uint64_t now) {
   uint8_t pkt[2048]; ssize_t n = recv(c->dns_fd, pkt, sizeof pkt, 0); if (n <= 0) return;
-  char b32[VAY_DOWN_B32_MAX + 1];
-  if (vay_dns_parse_naptr(pkt, n, b32, sizeof b32) < 0) { stat_fail++; if (c->inflight > 0) c->inflight--; return; } stat_resp++;
-  uint8_t wire[VAY_DOWN_WIRE_MAX]; int wlen = vay_b32_decode(b32, strlen(b32), wire, sizeof wire);
+  uint8_t wire[VAY_DOWN_WIRE_MAX]; int wlen = vay_dns_parse_down(pkt, (size_t)n, wire, sizeof wire);
+  if (wlen < 0) { stat_fail++; if (c->inflight > 0) c->inflight--; return; } stat_resp++;
   if (wlen < 2) return;
   uint16_t cid = ((uint16_t)wire[0] << 8) | wire[1]; if (cid != c->client_id) { if (c->inflight > 0) c->inflight--; return; }
   if (c->inflight > 0) c->inflight--;
@@ -200,11 +201,20 @@ static void send_dns(client *c, const uint8_t *wire, size_t wlen, uint64_t now) 
 static void pacer(client *c, uint64_t now) { static uint64_t last_stat; if (now - last_stat > 5000) { last_stat = now; fprintf(stderr, "[stat] client inflight=%d upq=%d waitsnd=%d hs=%d milli=%lld kcpin=%zu rxctr=%llu sent=%llu resp=%llu fail=%llu", c->inflight, (c->upq_tail - c->upq_head + 512) % 512, ikcp_waitsnd(c->kcp), c->handshake, (long long)c->pacer_milli, c->kcp_in_len, (unsigned long long)c->rx_counter, (unsigned long long)stat_sent, (unsigned long long)stat_resp, (unsigned long long)stat_fail); fputc(10, stderr); }
   ikcp_update(c->kcp, (IUINT32)now);
   while (c->upq_head != c->upq_tail && c->inflight < MAX_INFLIGHT && pacer_take(c, now)) {
-    send_dns(c, c->upq[c->upq_head], c->upq_len[c->upq_head], now);
-    c->upq_head = (c->upq_head + 1) % 512;
+    uint8_t wire[VAY_WIRE_MAX]; int wlen = c->upq_len[c->upq_head];
+    memcpy(wire, c->upq[c->upq_head], (size_t)wlen); c->upq_head = (c->upq_head + 1) % 512;
+    if ((wire[2] & VAY_WIRE_TYPE_MASK) == VAY_WIRE_KCP) {
+      while (c->upq_head != c->upq_tail) {
+        int nl = c->upq_len[c->upq_head];
+        if (nl < 3 || (c->upq[c->upq_head][2] & VAY_WIRE_TYPE_MASK) != VAY_WIRE_KCP || wlen + (nl - 3) > VAY_WIRE_MAX) break;
+        memcpy(wire + wlen, c->upq[c->upq_head] + 3, (size_t)(nl - 3)); wlen += nl - 3;
+        c->upq_head = (c->upq_head + 1) % 512;
+      }
+    }
+    send_dns(c, wire, (size_t)wlen, now);
   }
   int active = c->upq_head != c->upq_tail || ikcp_waitsnd(c->kcp) > 0;
-  for (int i = 0; i < MAX_STREAMS; i++) if (c->streams[i].fd > 0 && c->streams[i].state >= 3) active = 1; for (int i = 0; i < MAX_STREAMS; i++) if (c->streams[i].fd > 0 && c->streams[i].state >= 3) active = 1; int hot = c->down_more || (c->last_down && now - c->last_down < 2000) || c->upq_head != c->upq_tail || ikcp_waitsnd(c->kcp) > 0; uint64_t interval = hot ? 1 : (active ? 10 : 500); int refill = hot ? 24 : 1; int due = now - c->last_poll >= interval;
+  for (int i = 0; i < MAX_STREAMS; i++) if (c->streams[i].fd > 0 && c->streams[i].state >= 3) active = 1; for (int i = 0; i < MAX_STREAMS; i++) if (c->streams[i].fd > 0 && c->streams[i].state >= 3) active = 1; int hot = c->down_more || (active && c->last_send && now - c->last_send < 3000) || (c->last_down && now - c->last_down < 2000) || c->upq_head != c->upq_tail || ikcp_waitsnd(c->kcp) > 0; uint64_t interval = hot ? 1 : (active ? 2 : 500); int refill = hot ? 24 : (active ? 8 : 1); int due = now - c->last_poll >= interval;
   for (int n = 0; n < refill && c->inflight < MAX_INFLIGHT && due && pacer_take(c, now); n++) {
     c->last_poll = now;
     uint8_t poll_wire[3] = {c->client_id >> 8, c->client_id, VAY_WIRE_KCP};
@@ -220,7 +230,7 @@ static void accept_stream(client *c) {
   close(fd);
 }
 static void stream_readable(client *c, stream *s) {
-  uint8_t buf[4096]; ssize_t n = recv(s->fd, buf, sizeof buf, 0);
+  uint8_t buf[1024]; ssize_t n = recv(s->fd, buf, sizeof buf, 0);
   if (n == 0) { close_stream(c, s, s->state >= 3); return; }
   if (n < 0) { if (errno != EAGAIN && errno != EWOULDBLOCK) close_stream(c, s, s->state >= 3); return; }
   if (s->state == 4) {
@@ -296,7 +306,7 @@ static void close_fd(int *fd) { if (*fd >= 0) close(*fd); *fd = -1; } static int
       stream *s = &c->streams[i];
       if (s->fd < 0) { pf[np++] = (struct pollfd){-1, 0, 0}; continue; }
       short ev = 0;
-      if (s->state != 5 && ikcp_waitsnd(c->kcp) <= 512) ev |= POLLIN;
+      if (s->state != 5 && (ikcp_waitsnd(c->kcp) <= 128 || small_pending(s->fd))) ev |= POLLIN;
       if (s->out_len > s->out_off) ev |= POLLOUT;
       pf[np++] = (struct pollfd){s->fd, ev, 0};
     }
