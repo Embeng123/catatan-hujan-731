@@ -29,9 +29,45 @@ PYEOF
 UDP_PID=$!
 cc -g -fsanitize=address,undefined -std=gnu11 -Ithird_party/kcp -o "$TMP/server-asan" src/server.c src/vaydns.c third_party/kcp/ikcp.c && "$TMP/server-asan" --domain d.example.com --psk "$PSK" --port 15353 --bind 127.0.0.1 >"$TMP/server.log" 2>&1 &
 SERVER_PID=$!
-cc -g -fsanitize=address,undefined -std=gnu11 -Ithird_party/kcp -o "$TMP/client-asan" src/client.c src/vaydns.c third_party/kcp/ikcp.c && "$TMP/client-asan" --domain d.example.com --resolver 127.0.0.1:15353 --psk "$PSK" --socks 11080 >"$TMP/client.log" 2>&1 &
+# Resolver rekursif simulasi: cache qname+qtype selamanya + delay 15ms.
+# Poll/segmen identik disajikan dari cache dan downstream macet; qname
+# unik (nonce) wajib lolos. Regresi lapangan by.U/8.8.8.8.
+python3 - <<'PY' >"$TMP/resolver.log" 2>&1 &
+import socket, threading, time
+cache = {}
+lock = threading.Lock()
+srv = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+srv.bind(('127.0.0.1', 15354))
+def handle(data, addr):
+    try:
+        i = 12
+        while data[i]:
+            i += data[i] + 1
+        key = data[12:i+5].lower()
+        with lock:
+            hit = cache.get(key)
+        if hit is not None:
+            srv.sendto(data[:2] + hit[2:], addr)
+            return
+        time.sleep(0.015)
+        up = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        up.settimeout(3)
+        up.sendto(data, ('127.0.0.1', 15353))
+        resp, _ = up.recvfrom(4096)
+        up.close()
+        with lock:
+            cache[key] = resp
+        srv.sendto(resp, addr)
+    except Exception:
+        pass
+while True:
+    data, addr = srv.recvfrom(4096)
+    threading.Thread(target=handle, args=(data, addr), daemon=True).start()
+PY
+PROXY_PID=$!
+cc -g -fsanitize=address,undefined -std=gnu11 -Ithird_party/kcp -o "$TMP/client-asan" src/client.c src/vaydns.c third_party/kcp/ikcp.c && "$TMP/client-asan" --domain d.example.com --resolver 127.0.0.1:15354 --psk "$PSK" --socks 11080 >"$TMP/client.log" 2>&1 &
 CLIENT_PID=$!
-cleanup(){ kill $HTTP_PID $TLS_PID $UDP_PID $SERVER_PID $CLIENT_PID 2>/dev/null || true; echo ---server---; cat "$TMP/server.log" || true; echo ---client---; cat "$TMP/client.log" || true; }
+cleanup(){ kill $HTTP_PID $TLS_PID $UDP_PID $SERVER_PID $CLIENT_PID $PROXY_PID 2>/dev/null || true; echo ---server---; cat "$TMP/server.log" || true; echo ---client---; cat "$TMP/client.log" || true; }
 trap cleanup EXIT
 sleep 15
 echo "Uji TLS ClientHello penuh lewat SOCKS-KCP..."
@@ -77,7 +113,7 @@ cat >"$TMP/restart_test.c" <<'CEOF'
 int vay_client_run(const char *, const char *, const char *, int);
 void vay_client_stop(void);
 static const char *psk;
-static void *run_client(void *arg) { long *rc = arg; *rc = vay_client_run("d.example.com", "127.0.0.1:15353", psk, 11080); return NULL; }
+static void *run_client(void *arg) { long *rc = arg; *rc = vay_client_run("d.example.com", "127.0.0.1:15354", psk, 11080); return NULL; }
 static int socks_http(void) {
   int fd = socket(AF_INET, SOCK_STREAM, 0);
   struct sockaddr_in a; memset(&a, 0, sizeof a);
