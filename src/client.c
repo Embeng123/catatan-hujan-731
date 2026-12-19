@@ -142,9 +142,7 @@ static void on_udp_down(client *c, const uint8_t *wire, size_t wlen, uint64_t no
 static void on_dns_one(client *c, uint64_t now) {
   uint8_t pkt[2048]; ssize_t n = recv(c->dns_fd, pkt, sizeof pkt, 0); if (n <= 0) return;
   uint8_t wire[VAY_DOWN_WIRE_MAX]; int wlen = vay_dns_parse_down(pkt, (size_t)n, wire, sizeof wire);
-  if (n >= 3 && (pkt[2] & 2) && !c->edns_off) { c->edns_off = 1; fprintf(stderr, "edns1232 TC, fallback NAPTR legacy
-"); } if (wlen < 3) { if (!c->edns_off && ++c->bad_down >= 8) { c->edns_off = 1; fprintf(stderr, "downstream rusak berulang, fallback NAPTR legacy
-"); } } else c->bad_down = 0; if (wlen < 0) { stat_fail++; if (c->inflight > 0) c->inflight--; return; } stat_resp++;
+  if (n >= 3 && (pkt[2] & 2) && !c->edns_off) { c->edns_off = 1; fputs("edns1232 TC, fallback NAPTR legacy\n", stderr); } if (wlen < 3) { if (!c->edns_off && ++c->bad_down >= 8) { c->edns_off = 1; fputs("downstream rusak berulang, fallback NAPTR legacy\n", stderr); } } else c->bad_down = 0; if (wlen < 0) { stat_fail++; if (c->inflight > 0) c->inflight--; return; } stat_resp++;
   if (wlen < 2) return;
   uint16_t cid = ((uint16_t)wire[0] << 8) | wire[1]; if (cid != c->client_id) { if (c->inflight > 0) c->inflight--; return; }
   if (c->inflight > 0) c->inflight--;
@@ -197,7 +195,7 @@ static void send_dns(client *c, const uint8_t *wire, size_t wlen, uint64_t now) 
   uint32_t seq = ++c->query_seq; qwire[wlen] = seq >> 24; qwire[wlen + 1] = seq >> 16;
   qwire[wlen + 2] = seq >> 8; qwire[wlen + 3] = seq; wire = qwire; wlen += 4;
   if (vay_qname_from_wire(wire, wlen, c->domain, qname, sizeof qname) < 0) return;
-  uint8_t pkt[2048]; int n = vay_dns_query(c->query_id++, qname, pkt, sizeof pkt);
+  uint8_t pkt[2048]; int n = vay_dns_query_edns(c->query_id++, qname, !c->edns_off, pkt, sizeof pkt);
   if (n > 0 && sendto(c->dns_fd, pkt, n, 0, (struct sockaddr *)&c->resolver, sizeof c->resolver) > 0) { c->inflight++; stat_sent++; c->last_send = now; }
 }
 static void pacer(client *c, uint64_t now) { static uint64_t last_stat; if (now - last_stat > 5000) { last_stat = now; fprintf(stderr, "[stat] client inflight=%d upq=%d waitsnd=%d hs=%d milli=%lld kcpin=%zu rxctr=%llu sent=%llu resp=%llu fail=%llu", c->inflight, (c->upq_tail - c->upq_head + 512) % 512, ikcp_waitsnd(c->kcp), c->handshake, (long long)c->pacer_milli, c->kcp_in_len, (unsigned long long)c->rx_counter, (unsigned long long)stat_sent, (unsigned long long)stat_resp, (unsigned long long)stat_fail); fputc(10, stderr); }
