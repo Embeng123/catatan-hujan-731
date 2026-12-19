@@ -3,9 +3,12 @@
 #include <stddef.h>
 #include <stdint.h>
 /* Wire v3: client_id u16be | flag tipe u8 | payload. Tipe 0=KCP (TCP),
- * 1=UDP murni. Poll kosong client_id|0. Wire maks 82, Base32 maks 132
- * lowercase tanpa padding =, label <=63 (63+63+6), server gabung label.
+ * 1=UDP murni. Poll client_id|0. Wire maks 82, query maks 86, Base32 maks 138
+ * lowercase tanpa padding =, label <=63 (63+63+12), server gabung label.
  * Satu QTYPE NAPTR, downstream satu regexp, TTL 0, query ID unik.
+ * Tiap query client ditambah nonce seq32 (flag 0x40): qname selalu unik,
+ * jadi resolver rekursif tidak menyajikan poll/segmen dari cache/coalesce.
+ * Downstream flag 0x80 = server masih punya antrean/unacked.
  * TCP: segmen KCP MTU79 plaintext di datagram; AEAD ChaCha20-Poly1305
  * DI ATAS stream KCP, subkunci HKDF c2s/s2c, salt client+server,
  * counter record 64-bit, frame len2|ciphertext|tag16, partial read.
@@ -18,13 +21,17 @@
 #define VAY_QTYPE_NAPTR 35
 #define VAY_KCP_MTU 79
 #define VAY_WIRE_MAX 82
-#define VAY_B32_MAX 132
+#define VAY_B32_MAX 138
+#define VAY_QUERY_WIRE_MAX (VAY_WIRE_MAX + 4)
 #define VAY_FRAME_HDR 7
 #define VAY_FRAME_DATA_MAX 2048
 #define VAY_SALT_LEN 8
 #define VAY_HELLO_LEN 12
 #define VAY_WIRE_KCP 0
 #define VAY_WIRE_UDP 1
+#define VAY_WIRE_NONCE 0x40
+#define VAY_WIRE_MORE 0x80
+#define VAY_WIRE_TYPE_MASK 0x3f
 #define VAY_UDP_HDR 12
 #define VAY_UDP_FRAG_DATA 45
 #define VAY_UDP_FRAG_MAX 32
